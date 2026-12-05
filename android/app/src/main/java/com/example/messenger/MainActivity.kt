@@ -282,7 +282,7 @@ fun MessengerScreen() {
             } catch (e: Exception) {
                 error = e.message ?: "Sync failed"
             }
-            delay(4000)
+            delay(2000)
         }
     }
 

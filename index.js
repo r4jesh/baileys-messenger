@@ -152,5 +152,5 @@ while (true) {
   } catch (e) {
     console.log('sync error:', e.message)
   }
-  await sleep(3000)
+  await sleep(1000)
 }

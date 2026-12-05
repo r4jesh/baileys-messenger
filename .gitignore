@@ -5,3 +5,7 @@ auth
 .dev.vars
 start.bat
 start-relay.bat
+android/.gradle
+android/build
+android/app/build
+android/local.properties

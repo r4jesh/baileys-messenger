@@ -1,0 +1,7 @@
+node_modules
+auth
+.env
+.wrangler
+.dev.vars
+start.bat
+start-relay.bat

@@ -1,0 +1,14 @@
+name = "wa-messenger"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "wa-messenger"
+database_id = "6d4023ce-f812-479d-8ebc-d1fc844853b0"
+
+# lets worker.js import panel.html as text
+[[rules]]
+type = "Text"
+globs = ["**/*.html"]
+fallthrough = true

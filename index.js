@@ -80,8 +80,10 @@ async function startSession(id, name) {
     if (type !== 'notify') return
     for (const m of messages) {
       if (!m.message || m.key.fromMe) continue
-      const from = m.key.remoteJid
-      if (from.endsWith('@g.us')) continue
+      const jid = m.key.remoteJid
+      if (jid.endsWith('@g.us')) continue
+      // Baileys 7 may give an internal LID; use the real phone-number JID when WhatsApp provides it
+      const from = jid.endsWith('@lid') ? (m.key.remoteJidAlt || jid) : jid
       const text =
         m.message.conversation ||
         m.message.extendedTextMessage?.text ||

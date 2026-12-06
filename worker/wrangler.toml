@@ -10,7 +10,7 @@ database_id = "6d4023ce-f812-479d-8ebc-d1fc844853b0"
 [[kv_namespaces]]
 binding = "MEDIA"
 # IMPORTANT: replace with the id of your "wa-media" KV namespace (Cloudflare > Storage > KV)
-id = "PUT_YOUR_KV_NAMESPACE_ID_HERE"
+id = "179b2095073c482f860463cfca8e4bb5"
 
 # lets worker.js import panel.html as text
 [[rules]]

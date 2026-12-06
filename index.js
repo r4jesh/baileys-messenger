@@ -44,6 +44,7 @@ async function relay(path, body = {}) {
 }
 
 
+const subscribed = new Map() // presence subscriptions we already made
 const MAX_MEDIA = 25 * 1024 * 1024
 const MEDIA_KINDS = {
   imageMessage: 'image', videoMessage: 'video', audioMessage: 'audio',
@@ -113,10 +114,42 @@ async function startSession(id, name) {
     }
   })
 
+  // delivered / read ticks for messages we sent
+  sock.ev.on('messages.update', (updates) => {
+    for (const u of updates) {
+      if (!u.key?.fromMe || !u.key.id || typeof u.update?.status !== 'number') continue
+      const st = u.update.status // 3 = delivered, 4 = read, 5 = played
+      if (st < 3) continue
+      relay('/api/relay/ack', { account: Number(id), wa_id: u.key.id, status: st >= 4 ? 'read' : 'delivered' }).catch(() => {})
+    }
+  })
+
+  // online / typing of people we are watching
+  sock.ev.on('presence.update', ({ id: jid, presences }) => {
+    if (!jid || jid.endsWith('@g.us')) return
+    const p = presences?.[jid] || Object.values(presences || {})[0]
+    if (!p?.lastKnownPresence) return
+    const number = jid.split('@')[0].split(':')[0]
+    relay('/api/relay/presence', { account: Number(id), number, state: p.lastKnownPresence }).catch(() => {})
+  })
+
   sock.ev.on('messages.upsert', ({ messages, type }) => {
     if (type !== 'notify') return
     for (const m of messages) {
-      if (!m.message || m.key.fromMe) continue
+      if (!m.message) continue
+      // the other person reacted, edited or deleted a message
+      const pm = m.message.protocolMessage || m.message.editedMessage?.message?.protocolMessage
+      if (!m.key.fromMe && pm && (pm.type === 0 || pm.type === 14) && pm.key?.id) {
+        const kind = pm.type === 0 ? 'revoke' : 'edit'
+        const t = pm.editedMessage?.conversation || pm.editedMessage?.extendedTextMessage?.text || ''
+        relay('/api/relay/event', { account: Number(id), kind, wa_id: pm.key.id, text: t }).catch(() => {})
+        continue
+      }
+      if (!m.key.fromMe && m.message.reactionMessage?.key?.id) {
+        relay('/api/relay/event', { account: Number(id), kind: 'reaction', wa_id: m.message.reactionMessage.key.id, text: m.message.reactionMessage.text || '' }).catch(() => {})
+        continue
+      }
+      if (m.key.fromMe) continue
       const jid = m.key.remoteJid
       if (jid.endsWith('@g.us')) continue
       // Baileys 7 may give an internal LID; use the real phone-number JID when WhatsApp provides it
@@ -133,7 +166,15 @@ async function startSession(id, name) {
       const number = from.split('@')[0]
 
       ;(async () => {
-        const payload = { account: Number(id), number, body: text }
+        const payload = { account: Number(id), number, body: text, wa_id: m.key.id }
+        const ctx = msg.extendedTextMessage?.contextInfo || msg[kindKey]?.contextInfo
+        if (ctx?.stanzaId) {
+          const q = ctx.quotedMessage || {}
+          payload.reply_wa_id = ctx.stanzaId
+          payload.reply_text = q.conversation || q.extendedTextMessage?.text || q.imageMessage?.caption || q.videoMessage?.caption ||
+            (q.imageMessage ? 'Photo' : q.videoMessage ? 'Video' : q.audioMessage ? 'Audio' : q.documentMessage ? 'File' : '')
+        }
+        if (msg.audioMessage?.ptt) payload.ptt = true
         if (kindKey) {
           const info = msg[kindKey]
           payload.media_type = MEDIA_KINDS[kindKey]
@@ -191,13 +232,29 @@ async function stopSession(id) {
   console.log(`[${id}] removed`)
 }
 
+async function doAction(a) {
+  const s = sessions.get(String(a.account_id))
+  if (!s || s.status !== 'online') throw new Error('account offline')
+  if (!a.wa_id) throw new Error('message has no WhatsApp id (too old)')
+  const jid = toJid(a.number)
+  const key = { remoteJid: jid, fromMe: a.direction === 'out', id: a.wa_id }
+  if (a.kind === 'react') return s.sock.sendMessage(jid, { react: { text: a.text || '', key } })
+  if (a.kind === 'edit') return s.sock.sendMessage(jid, { text: a.text, edit: key })
+  if (a.kind === 'revoke') return s.sock.sendMessage(jid, { delete: key })
+  throw new Error('unknown action')
+}
+
 async function send(id, job) {
   const s = sessions.get(String(id))
   if (!s || s.status !== 'online') throw new Error('account offline')
   const jid = toJid(job.number)
   const [r] = await s.sock.onWhatsApp(jid)
   if (!r?.exists) throw new Error('Number is not on WhatsApp')
-  if (!job.media_key) return s.sock.sendMessage(r.jid, { text: job.body })
+  const opts = {}
+  if (job.reply_wa_id) {
+    opts.quoted = { key: { remoteJid: r.jid, fromMe: job.reply_dir === 'out', id: job.reply_wa_id }, message: { conversation: job.reply_text || '' } }
+  }
+  if (!job.media_key) return s.sock.sendMessage(r.jid, { text: job.body }, opts)
 
   const buf = await downloadFromWorker(job.media_key)
   if (buf.length > MAX_MEDIA) throw new Error('file too large')
@@ -206,9 +263,9 @@ async function send(id, job) {
   let content
   if (job.media_type === 'image') content = { image: buf, caption, mimetype }
   else if (job.media_type === 'video') content = { video: buf, caption, mimetype }
-  else if (job.media_type === 'audio') content = { audio: buf, mimetype }
+  else if (job.media_type === 'audio') content = job.ptt ? { audio: buf, mimetype, ptt: true } : { audio: buf, mimetype }
   else content = { document: buf, caption, mimetype, fileName: job.media_name || 'file' }
-  return s.sock.sendMessage(r.jid, content)
+  return s.sock.sendMessage(r.jid, content, opts)
 }
 
 while (true) {
@@ -216,7 +273,7 @@ while (true) {
     const states = {}
     for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null }
 
-    const { accounts, jobs } = await relay('/api/relay/sync', { states })
+    const { accounts, jobs, watch, actions } = await relay('/api/relay/sync', { states })
     const wanted = new Set(accounts.map((a) => String(a.id)))
 
     for (const a of accounts) {
@@ -229,7 +286,23 @@ while (true) {
     }
     for (const id of [...sessions.keys()]) if (!wanted.has(id)) await stopSession(id)
 
+    for (const w of watch || []) {
+      const s = sessions.get(String(w.account_id))
+      const k = w.account_id + ':' + w.number
+      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < 120000) continue
+      subscribed.set(k, Date.now())
+      s.sock.presenceSubscribe(toJid(w.number)).catch(() => {})
+    }
+
     refreshAvatars().catch((e) => console.log('avatar error:', e.message))
+
+    ;(async () => {
+      for (const a of actions || []) {
+        try { await doAction(a); await relay('/api/relay/action-done', { id: a.id, ok: true }) }
+        catch (e) { await relay('/api/relay/action-done', { id: a.id, ok: false, error: e.message }).catch(() => {}) }
+        await sleep(700)
+      }
+    })().catch(() => {})
 
     // each account sends its own queue, with a random gap between messages
     const byAcc = {}
@@ -238,8 +311,8 @@ while (true) {
       Object.values(byAcc).map(async (list) => {
         for (const j of list) {
           try {
-            await send(j.account_id, j)
-            await relay('/api/relay/status', { id: j.id, status: 'sent' })
+            const res = await send(j.account_id, j)
+            await relay('/api/relay/status', { id: j.id, status: 'sent', wa_id: res?.key?.id })
           } catch (e) {
             await relay('/api/relay/status', { id: j.id, status: 'failed', error: e.message }).catch(() => {})
           }

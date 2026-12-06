@@ -10,6 +10,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import android.Manifest
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import android.media.MediaRecorder
+import android.os.Build
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -21,6 +32,7 @@ import android.util.LruCache
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -62,11 +74,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class Acc(val id: Int, val name: String, val state: String)
+data class Acc(val id: Int, val name: String, val state: String, val qr: String = "")
 data class Msg(
     val id: Int, val dir: String, val number: String, val body: String,
     val status: String, val ts: Long, val error: String,
-    val mediaKey: String = "", val mediaType: String = "", val mediaName: String = "", val mediaMime: String = ""
+    val mediaKey: String = "", val mediaType: String = "", val mediaName: String = "", val mediaMime: String = "",
+    val replyText: String = "", val reaction: String = "", val myReaction: String = "",
+    val edited: Boolean = false, val deleted: Boolean = false, val ptt: Boolean = false
 )
 data class Conv(val number: String, val body: String, val dir: String, val mediaType: String, val ts: Long, val unread: Int, val avatar: String = "")
 
@@ -77,7 +91,11 @@ fun parseMsg(it: JSONObject) = Msg(
     if (it.isNull("media_key")) "" else it.getString("media_key"),
     if (it.isNull("media_type")) "" else it.getString("media_type"),
     if (it.isNull("media_name")) "" else it.getString("media_name"),
-    if (it.isNull("media_mime")) "" else it.getString("media_mime")
+    if (it.isNull("media_mime")) "" else it.getString("media_mime"),
+    if (it.isNull("reply_text")) "" else it.optString("reply_text", ""),
+    if (it.isNull("reaction")) "" else it.optString("reaction", ""),
+    if (it.isNull("my_reaction")) "" else it.optString("my_reaction", ""),
+    it.optInt("edited", 0) == 1, it.optInt("deleted", 0) == 1, it.optInt("ptt", 0) == 1
 )
 
 // ---------- binary helpers (media) ----------
@@ -142,23 +160,31 @@ fun call(base: String, key: String, method: String, path: String, body: JSONObje
     return text
 }
 
-// ---------- theme ----------
+// ---------- theme (WhatsApp look) ----------
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF0F7B63), onPrimary = Color.White,
-    primaryContainer = Color(0xFFD6F0E3), onPrimaryContainer = Color(0xFF0A3D31),
-    background = Color(0xFFF3F5F2), onBackground = Color(0xFF16231D),
-    surface = Color.White, onSurface = Color(0xFF16231D),
-    surfaceVariant = Color(0xFFE7EDE9), onSurfaceVariant = Color(0xFF5E6F66),
-    outlineVariant = Color(0xFFDDE4DF), error = Color(0xFFC13F34)
+    primary = Color(0xFF008069), onPrimary = Color.White,
+    primaryContainer = Color(0xFFD9FDD3), onPrimaryContainer = Color(0xFF111B21),
+    background = Color.White, onBackground = Color(0xFF111B21),
+    surface = Color.White, onSurface = Color(0xFF111B21),
+    surfaceVariant = Color(0xFFF0F2F5), onSurfaceVariant = Color(0xFF667781),
+    outlineVariant = Color(0xFFE9EDEF), error = Color(0xFFC13F34)
 )
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF3CC4A0), onPrimary = Color(0xFF06231B),
-    primaryContainer = Color(0xFF17402F), onPrimaryContainer = Color(0xFFD6F0E3),
-    background = Color(0xFF0E1512), onBackground = Color(0xFFE7EEE9),
-    surface = Color(0xFF141D19), onSurface = Color(0xFFE7EEE9),
-    surfaceVariant = Color(0xFF1C2822), onSurfaceVariant = Color(0xFF93A59B),
-    outlineVariant = Color(0xFF24332C), error = Color(0xFFEE7A70)
+    primary = Color(0xFF00A884), onPrimary = Color(0xFF0B141A),
+    primaryContainer = Color(0xFF005C4B), onPrimaryContainer = Color(0xFFE9EDEF),
+    background = Color(0xFF111B21), onBackground = Color(0xFFE9EDEF),
+    surface = Color(0xFF111B21), onSurface = Color(0xFFE9EDEF),
+    surfaceVariant = Color(0xFF1F2C34), onSurfaceVariant = Color(0xFF8696A0),
+    outlineVariant = Color(0xFF222D34), error = Color(0xFFEE7A70)
 )
+
+@Composable fun topBarColor() = if (isSystemInDarkTheme()) Color(0xFF1F2C34) else Color(0xFF008069)
+@Composable fun topBarText() = if (isSystemInDarkTheme()) Color(0xFFE9EDEF) else Color.White
+@Composable fun chatBg() = if (isSystemInDarkTheme()) Color(0xFF0B141A) else Color(0xFFEFEAE2)
+@Composable fun outBubble() = if (isSystemInDarkTheme()) Color(0xFF005C4B) else Color(0xFFD9FDD3)
+@Composable fun inBubble() = if (isSystemInDarkTheme()) Color(0xFF1F2C34) else Color.White
+@Composable fun fabColor() = if (isSystemInDarkTheme()) Color(0xFF00A884) else Color(0xFF00A884)
+private val ReadBlue = Color(0xFF53BDEB)
 
 @Composable
 fun AppTheme(content: @Composable () -> Unit) {
@@ -188,7 +214,7 @@ private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         setContent { AppTheme { MessengerScreen() } }
     }
 }
@@ -210,31 +236,80 @@ fun Notice(text: String) {
 }
 
 @Composable
-fun Bubble(m: Msg, url: String, key: String, showNumber: Boolean = false, onNumber: () -> Unit = {}) {
+fun Ticks(status: String) {
+    val grey = MaterialTheme.colorScheme.onSurfaceVariant
+    when (status) {
+        "sent" -> Icon(Icons.Filled.Check, contentDescription = "Sent", modifier = Modifier.size(14.dp), tint = grey)
+        "delivered", "read" -> {
+            val c = if (status == "read") ReadBlue else grey
+            Box(Modifier.width(19.dp).height(14.dp)) {
+                Icon(Icons.Filled.Check, contentDescription = if (status == "read") "Read" else "Delivered",
+                    modifier = Modifier.size(14.dp), tint = c)
+                Icon(Icons.Filled.Check, contentDescription = null,
+                    modifier = Modifier.size(14.dp).offset(x = 5.dp), tint = c)
+            }
+        }
+        "failed" -> Icon(Icons.Filled.Warning, contentDescription = "Not sent", modifier = Modifier.size(14.dp),
+            tint = MaterialTheme.colorScheme.error)
+        else -> Text("Sending", style = MaterialTheme.typography.labelSmall, color = grey)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Bubble(m: Msg, url: String, key: String, onLong: () -> Unit = {}) {
     val out = m.dir == "out"
     val shape = RoundedCornerShape(
-        topStart = 18.dp, topEnd = 18.dp,
-        bottomEnd = if (out) 6.dp else 18.dp,
-        bottomStart = if (out) 18.dp else 6.dp
+        topStart = 12.dp, topEnd = 12.dp,
+        bottomEnd = if (out) 2.dp else 12.dp,
+        bottomStart = if (out) 12.dp else 2.dp
     )
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (out) Arrangement.End else Arrangement.Start) {
         Surface(
-            color = if (out) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+            color = if (out) outBubble() else inBubble(),
             shape = shape,
-            border = if (out) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.widthIn(max = 300.dp)
+            shadowElevation = 1.dp,
+            modifier = Modifier.widthIn(max = 300.dp).clip(shape).combinedClickable(onClick = {}, onLongClick = onLong)
         ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                if (showNumber) Text(
-                    "+" + m.number,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.clickable { onNumber() }
-                )
-                if (m.mediaKey.isNotEmpty()) MediaView(m, url, key)
-                if (m.body.isNotEmpty()) Text(m.body)
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                if (m.replyText.isNotEmpty() && !m.deleted) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
+                        Row(Modifier.height(IntrinsicSize.Min)) {
+                            Box(Modifier.width(4.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+                            Text(
+                                m.replyText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+                }
+                if (m.deleted) {
+                    Text(
+                        if (out) "You deleted this message" else "This message was deleted",
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    if (m.mediaKey.isNotEmpty()) MediaView(m, url, key)
+                    if (m.body.isNotEmpty()) Text(m.body)
+                }
+                val rx = listOf(m.reaction, m.myReaction).filter { it.isNotEmpty() }.distinct()
+                if (rx.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) { Text(rx.joinToString(" "), modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) }
+                }
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    if (m.edited && !m.deleted) {
+                        Text("Edited  ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Text(
                         timeFmt.format(Date(m.ts)),
                         style = MaterialTheme.typography.labelSmall,
@@ -242,14 +317,7 @@ fun Bubble(m: Msg, url: String, key: String, showNumber: Boolean = false, onNumb
                     )
                     if (out) {
                         Spacer(Modifier.width(4.dp))
-                        when (m.status) {
-                            "sent" -> Icon(Icons.Filled.Check, contentDescription = "Sent", modifier = Modifier.size(13.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            "failed" -> Icon(Icons.Filled.Warning, contentDescription = "Not sent", modifier = Modifier.size(13.dp),
-                                tint = MaterialTheme.colorScheme.error)
-                            else -> Text("Sending", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        Ticks(m.status)
                     }
                 }
                 if (out && m.status == "failed") {
@@ -310,7 +378,7 @@ fun MediaView(m: Msg, url: String, key: String) {
             )
         }
     } else {
-        val label = when (m.mediaType) { "video" -> "Video"; "audio" -> "Audio"; else -> "File" }
+        val label = if (m.ptt) "Voice message" else when (m.mediaType) { "video" -> "Video"; "audio" -> "Audio"; else -> "File" }
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp),
             modifier = Modifier.padding(vertical = 4.dp).clickable(enabled = !busy) { open() }
@@ -331,11 +399,13 @@ fun Composer(
     number: String, onNumber: (String) -> Unit, showNumber: Boolean,
     text: String, onText: (String) -> Unit,
     attachment: String, onAttach: () -> Unit, onClearAttach: () -> Unit,
-    canSend: Boolean, onSend: () -> Unit
+    canSend: Boolean, onSend: () -> Unit,
+    barLabel: String = "", onClearBar: () -> Unit = {},
+    recording: Boolean = false, canRecord: Boolean = false, onMic: () -> Unit = {}
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
+    Surface(color = chatBg()) {
         Column(
-            Modifier.navigationBarsPadding().imePadding().padding(12.dp),
+            Modifier.navigationBarsPadding().imePadding().padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (showNumber) OutlinedTextField(
@@ -347,10 +417,23 @@ fun Composer(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             )
+            if (barLabel.isNotEmpty()) {
+                Surface(color = inBubble(), shape = RoundedCornerShape(12.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(barLabel, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        IconButton(onClick = onClearBar) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
+                    }
+                }
+            }
+            if (recording) {
+                Text("Recording... tap the red square to send", color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
+            }
             if (attachment.isNotEmpty()) {
                 AssistChip(onClick = onClearAttach, label = { Text("$attachment  (tap to remove)", maxLines = 1, overflow = TextOverflow.Ellipsis) })
             }
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 IconButton(onClick = onAttach, modifier = Modifier.size(52.dp)) {
                     Icon(Icons.Filled.Add, contentDescription = "Attach photo or file")
                 }
@@ -358,10 +441,22 @@ fun Composer(
                     text, onText,
                     placeholder = { Text(if (attachment.isNotEmpty()) "Caption (optional)" else "Message") },
                     maxLines = 4,
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(26.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = inBubble(), unfocusedContainerColor = inBubble(),
+                        focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent
+                    ),
                     modifier = Modifier.weight(1f)
                 )
-                FilledIconButton(onClick = onSend, enabled = canSend, modifier = Modifier.size(52.dp)) {
+                if (canRecord || recording) {
+                    FilledIconButton(onClick = onMic, modifier = Modifier.size(52.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (recording) MaterialTheme.colorScheme.error else fabColor(), contentColor = Color.White)) {
+                        Text(if (recording) "■" else "🎤")
+                    }
+                } else
+                FilledIconButton(onClick = onSend, enabled = canSend, modifier = Modifier.size(52.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = fabColor(), contentColor = Color.White)) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message")
                 }
             }
@@ -395,16 +490,17 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ConvRow(c: Conv, url: String, key: String, onClick: () -> Unit) {
+fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Avatar(c.number, c.avatar, url, key)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text("+" + c.number, fontWeight = FontWeight.Bold)
+            Text("+" + c.number, fontWeight = FontWeight.SemiBold)
             val preview = c.body.ifEmpty {
                 when (c.mediaType) { "image" -> "Photo"; "video" -> "Video"; "audio" -> "Audio"; "" -> ""; else -> "File" }
             }
@@ -427,6 +523,136 @@ fun ConvRow(c: Conv, url: String, key: String, onClick: () -> Unit) {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
+
+fun qrBitmap(text: String, size: Int = 640): Bitmap {
+    val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(com.google.zxing.EncodeHintType.MARGIN to 1))
+    val px = IntArray(size * size) { i -> if (m.get(i % size, i / size)) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
+    return Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AccountManager(
+    accounts: List<Acc>, selected: Int,
+    onSelect: (Int) -> Unit, onAdd: (String) -> Unit, onRename: (Int, String) -> Unit,
+    onCommand: (Int, String) -> Unit, onDelete: (Int) -> Unit, onClose: () -> Unit
+) {
+    var adding by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var renaming by remember { mutableStateOf<Acc?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf<Acc?>(null) }
+    var confirmLogout by remember { mutableStateOf<Acc?>(null) }
+    var menuFor by remember { mutableStateOf<Int?>(null) }
+    var openQr by remember { mutableStateOf<Int?>(null) }
+
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
+            Text("Accounts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+
+            LazyColumn(Modifier.heightIn(max = 460.dp)) {
+                items(accounts, key = { it.id }) { a ->
+                    Column {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onSelect(a.id) }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusDot(a.state, 12.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(a.name, fontWeight = if (a.id == selected) FontWeight.Bold else FontWeight.Normal)
+                                Text(
+                                    when (a.state) { "online" -> "Online"; "qr" -> "Needs linking - tap Link"; else -> "Offline" },
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (a.id == selected) Icon(Icons.Filled.Check, contentDescription = "Current", tint = MaterialTheme.colorScheme.primary)
+                            if (a.state == "qr" && a.qr.isNotEmpty()) {
+                                TextButton(onClick = { openQr = if (openQr == a.id) null else a.id }) { Text(if (openQr == a.id) "Hide QR" else "Link") }
+                            }
+                            Box {
+                                IconButton(onClick = { menuFor = a.id }) { Icon(Icons.Filled.MoreVert, contentDescription = "Account options") }
+                                DropdownMenu(expanded = menuFor == a.id, onDismissRequest = { menuFor = null }) {
+                                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = a; renameText = a.name })
+                                    DropdownMenuItem(text = { Text("Restart") }, onClick = { menuFor = null; onCommand(a.id, "restart") })
+                                    DropdownMenuItem(text = { Text("Log out and re-link") }, onClick = { menuFor = null; confirmLogout = a })
+                                    DropdownMenuItem(
+                                        text = { Text("Delete account", color = MaterialTheme.colorScheme.error) },
+                                        onClick = { menuFor = null; confirmDelete = a },
+                                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }
+                                    )
+                                }
+                            }
+                        }
+                        if (openQr == a.id && a.state == "qr" && a.qr.isNotEmpty()) {
+                            val bmp = remember(a.qr) { qrBitmap(a.qr) }
+                            Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Image(
+                                    bmp.asImageBitmap(), contentDescription = "QR code to link ${a.name}",
+                                    modifier = Modifier.size(240.dp).clip(RoundedCornerShape(12.dp)).background(Color.White).padding(8.dp)
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "On the phone with WhatsApp: Settings > Linked devices > Link a device, then scan this code from another screen or phone.",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            if (adding) {
+                OutlinedTextField(
+                    newName, { newName = it }, singleLine = true, label = { Text("Account name") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { adding = false; newName = "" }) { Text("Cancel") }
+                    TextButton(onClick = {
+                        onAdd(newName.trim().ifEmpty { "WABaileys " + (accounts.size + 1) }); adding = false; newName = ""
+                    }) { Text("Add") }
+                }
+            } else {
+                TextButton(onClick = { adding = true }) {
+                    Icon(Icons.Filled.Add, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Add account")
+                }
+            }
+        }
+    }
+
+    renaming?.let { a ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("Rename account") },
+            text = { OutlinedTextField(renameText, { renameText = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = { TextButton(onClick = { if (renameText.isNotBlank()) onRename(a.id, renameText.trim()); renaming = null }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } }
+        )
+    }
+    confirmLogout?.let { a ->
+        AlertDialog(
+            onDismissRequest = { confirmLogout = null },
+            title = { Text("Log out ${a.name}?") },
+            text = { Text("The account is unlinked from WhatsApp and a new QR code appears here to link it again.") },
+            confirmButton = { TextButton(onClick = { onCommand(a.id, "logout"); confirmLogout = null }) { Text("Log out") } },
+            dismissButton = { TextButton(onClick = { confirmLogout = null }) { Text("Cancel") } }
+        )
+    }
+    confirmDelete?.let { a ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete ${a.name}?") },
+            text = { Text("The account and all its chats and files are removed from the app. This cannot be undone.") },
+            confirmButton = { TextButton(onClick = { onDelete(a.id); confirmDelete = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } }
+        )
+    }
+}
+
 // ---------- screen ----------
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -439,6 +665,17 @@ fun MessengerScreen() {
     var openNumber by remember { mutableStateOf<String?>(null) }   // null = chat list, else thread with this number
     var newChat by remember { mutableStateOf(false) }
     var threadAvatar by remember { mutableStateOf("") }
+    var presence by remember { mutableStateOf("unknown") }
+    var chatToDelete by remember { mutableStateOf<String?>(null) }
+    var msgToDelete by remember { mutableStateOf<Msg?>(null) }
+    var showAccounts by remember { mutableStateOf(false) }
+    var actionMsg by remember { mutableStateOf<Msg?>(null) }      // long-pressed message -> action menu
+    var replyTo by remember { mutableStateOf<Msg?>(null) }
+    var editing by remember { mutableStateOf<Msg?>(null) }
+    var recording by remember { mutableStateOf(false) }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var recFile by remember { mutableStateOf<File?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
     var number by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
     var accounts by remember { mutableStateOf(listOf<Acc>()) }
@@ -457,8 +694,10 @@ fun MessengerScreen() {
 
     LaunchedEffect(error) { if (error.isNotEmpty()) snack.showSnackbar(error) }
 
+    fun clearComposeState() { replyTo = null; editing = null }
     BackHandler(enabled = inThread) {
-        openNumber = null; newChat = false; text = ""; attUri = null; attName = ""; msgs = emptyList(); threadAvatar = ""; tick++
+        clearComposeState()
+        openNumber = null; newChat = false; text = ""; attUri = null; attName = ""; msgs = emptyList(); threadAvatar = ""; presence = "unknown"; tick++
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -480,7 +719,7 @@ fun MessengerScreen() {
                     JSONObject(call(url, key, "GET", "/api/accounts")).getJSONArray("accounts")
                 }
                 accounts = List(ra.length()) { i ->
-                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state")) }
+                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr")) }
                 }
                 if (accounts.none { it.id == sel }) {
                     sel = accounts.firstOrNull()?.id ?: 0 // restarts this effect
@@ -509,6 +748,11 @@ fun MessengerScreen() {
                     val a = r.getJSONArray("messages")
                     msgs = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }
                     threadAvatar = if (r.isNull("avatar")) "" else r.optString("avatar", "")
+                    try {
+                        presence = withContext(Dispatchers.IO) {
+                            JSONObject(call(url, key, "GET", "/api/presence?account=$sel&number=$num")).optString("state", "unknown")
+                        }
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) { presence = "unknown" }
                 }
                 error = ""
             } catch (e: CancellationException) {
@@ -520,12 +764,75 @@ fun MessengerScreen() {
         }
     }
 
+    fun stopAndSendVoice() {
+        val r = recorder
+        val f = recFile
+        recording = false; recorder = null
+        var good = true
+        try { r?.stop() } catch (e: Exception) { good = false }
+        try { r?.release() } catch (e: Exception) { }
+        if (!good || f == null || !f.exists() || f.length() < 1500) { error = "Recording too short"; return }
+        val target = openNumber ?: return
+        val rt = replyTo
+        scope.launch {
+            sending = true
+            try {
+                withContext(Dispatchers.IO) {
+                    val mkey = uploadBytes(url, key, "voice.m4a", "audio/mp4", f.readBytes())
+                    val body = JSONObject().put("account", sel).put("number", target).put("message", "")
+                        .put("media_key", mkey).put("media_type", "audio").put("media_name", "voice.m4a")
+                        .put("media_mime", "audio/mp4").put("ptt", true)
+                    if (rt != null) body.put("reply_id", rt.id)
+                    call(url, key, "POST", "/api/messages", body)
+                }
+                replyTo = null; tick++
+            } catch (e: Exception) { error = e.message ?: "Could not send voice message" }
+            sending = false
+        }
+    }
+
+    fun startRecording() {
+        try {
+            val f = File(ctx.cacheDir, "voice.m4a").also { if (it.exists()) it.delete() }
+            val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(ctx) else @Suppress("DEPRECATION") MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioSamplingRate(44100)
+            r.setAudioEncodingBitRate(64000)
+            r.setOutputFile(f.absolutePath)
+            r.prepare(); r.start()
+            recorder = r; recFile = f; recording = true
+        } catch (e: Exception) { error = "Could not start recording"; recording = false }
+    }
+
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startRecording() else error = "Microphone permission is needed for voice messages"
+    }
+
     fun send(target: String) {
+        val ed = editing
+        if (ed != null) {
+            val newText = text.trim()
+            scope.launch {
+                sending = true
+                try {
+                    withContext(Dispatchers.IO) {
+                        call(url, key, "POST", "/api/messages/edit", JSONObject().put("id", ed.id).put("text", newText))
+                    }
+                    text = ""; editing = null; tick++
+                } catch (e: Exception) { error = e.message ?: "Could not edit" }
+                sending = false
+            }
+            return
+        }
+        val rt = replyTo
         scope.launch {
             sending = true
             try {
                 withContext(Dispatchers.IO) {
                     val body = JSONObject().put("account", sel).put("number", target).put("message", text)
+                    if (rt != null) body.put("reply_id", rt.id)
                     val u = attUri
                     if (u != null) {
                         val bytes = ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() }
@@ -542,7 +849,7 @@ fun MessengerScreen() {
                     }
                     call(url, key, "POST", "/api/messages", body)
                 }
-                text = ""; attUri = null; attName = ""
+                text = ""; attUri = null; attName = ""; replyTo = null
                 if (newChat) { openNumber = target.filter { it.isDigit() }.let { if (it.length == 10) "91$it" else it }; newChat = false }
                 tick++
                 launch { snack.showSnackbar("Message queued") }
@@ -560,6 +867,7 @@ fun MessengerScreen() {
             TopAppBar(
                 navigationIcon = {
                     if (inThread) IconButton(onClick = {
+                        clearComposeState(); text = ""
                         openNumber = null; newChat = false; text = ""; attUri = null; attName = ""; msgs = emptyList(); tick++
                     }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to chats") }
                 },
@@ -570,14 +878,26 @@ fun MessengerScreen() {
                         Spacer(Modifier.width(10.dp))
                     }
                     Column {
-                        Text(
+                        if (!inThread) {
+                            Row(
+                                Modifier.clip(RoundedCornerShape(8.dp)).clickable { showAccounts = true },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(cur?.name ?: "WABaileys", fontWeight = FontWeight.Bold)
+                                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Switch or manage accounts")
+                            }
+                        } else Text(
                             when {
                                 openNumber != null -> "+" + openNumber
-                                newChat -> "New chat"
-                                else -> "WABaileys"
+                                else -> "New chat"
                             }, fontWeight = FontWeight.Bold
                         )
-                        if (cur != null) {
+                        if (openNumber != null && presence in listOf("composing", "recording", "available")) {
+                            Text(
+                                when (presence) { "composing" -> "typing..."; "recording" -> "recording audio..."; else -> "online" },
+                                style = MaterialTheme.typography.labelMedium, color = topBarText().copy(alpha = 0.85f)
+                            )
+                        } else if (cur != null) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 StatusDot(cur.state, 8.dp)
                                 Spacer(Modifier.width(6.dp))
@@ -588,7 +908,7 @@ fun MessengerScreen() {
                                         else -> "${cur.name} is offline"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = topBarText().copy(alpha = 0.85f)
                                 )
                             }
                         }
@@ -596,15 +916,28 @@ fun MessengerScreen() {
                   }
                 },
                 actions = {
-                    IconButton(onClick = { showCfg = true }) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Connection settings")
+                    if (openNumber != null) {
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(text = { Text("Delete chat") }, onClick = { menuOpen = false; chatToDelete = openNumber },
+                                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) })
+                            }
+                        }
+                    } else {
+                        IconButton(onClick = { showCfg = true }) {
+                            Icon(Icons.Filled.Settings, contentDescription = "Connection settings")
+                        }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = topBarColor(), titleContentColor = topBarText(),
+                    navigationIconContentColor = topBarText(), actionIconContentColor = topBarText()
+                )
             )
         },
         floatingActionButton = {
-            if (!inThread && sel != 0) FloatingActionButton(onClick = { newChat = true; number = ""; msgs = emptyList() }) {
+            if (!inThread && sel != 0) FloatingActionButton(onClick = { newChat = true; number = ""; msgs = emptyList() }, containerColor = fabColor(), contentColor = Color.White) {
                 Icon(Icons.Filled.Add, contentDescription = "New chat")
             }
         },
@@ -617,36 +950,27 @@ fun MessengerScreen() {
                     attachment = attName, onAttach = { picker.launch("*/*") },
                     onClearAttach = { attUri = null; attName = "" },
                     canSend = !sending && target.isNotBlank() && (text.isNotBlank() || attUri != null) && sel != 0,
-                    onSend = { send(target) }
+                    onSend = { send(target) },
+                    barLabel = when {
+                        editing != null -> "Editing: " + editing!!.body
+                        replyTo != null -> "Replying to: " + replyTo!!.body.ifEmpty { replyTo!!.replyText.ifEmpty { "media" } }
+                        else -> ""
+                    },
+                    onClearBar = { if (editing != null) text = ""; clearComposeState() },
+                    recording = recording,
+                    canRecord = openNumber != null && !sending && text.isBlank() && attUri == null && editing == null,
+                    onMic = {
+                        if (recording) stopAndSendVoice()
+                        else if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecording()
+                        else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
                 )
             }
         }
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            // account picker: switching shows that account's own chats
-            if (!inThread) Row(
-                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                accounts.forEach { a ->
-                    FilterChip(
-                        selected = a.id == sel,
-                        onClick = {
-                            if (a.id != sel) { convs = emptyList() }
-                            sel = a.id; prefs.edit().putInt("sel", a.id).apply()
-                        },
-                        label = { Text(a.name) },
-                        leadingIcon = { StatusDot(a.state, 8.dp) },
-                        shape = RoundedCornerShape(50),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer
-                        )
-                    )
-                }
-            }
-
+        Column(Modifier.padding(pad).fillMaxSize().background(if (inThread) chatBg() else MaterialTheme.colorScheme.background)) {
             when (cur?.state) {
-                "qr" -> Notice("Scan the QR code in the web panel to link this account.")
+                "qr" -> Notice("This account needs linking. Tap the account name at the top, then Link, and scan the QR code.")
                 "offline" -> Notice("This account is offline. Messages wait in the queue until the relay is running.")
             }
 
@@ -667,7 +991,7 @@ fun MessengerScreen() {
                     } else {
                         LazyColumn(Modifier.fillMaxSize()) {
                             items(convs, key = { it.number }) { c ->
-                                ConvRow(c, url, key) { openNumber = c.number; threadAvatar = c.avatar; msgs = emptyList() }
+                                ConvRow(c, url, key, onLong = { chatToDelete = c.number }) { openNumber = c.number; threadAvatar = c.avatar; msgs = emptyList() }
                             }
                         }
                     }
@@ -685,11 +1009,146 @@ fun MessengerScreen() {
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(msgs, key = { it.id }) { m -> Bubble(m, url, key) }
+                        items(msgs, key = { it.id }) { m -> Bubble(m, url, key, onLong = { actionMsg = m }) }
                     }
                 }
             }
         }
+    }
+
+    if (showAccounts) {
+        AccountManager(
+            accounts = accounts, selected = sel,
+            onSelect = { id ->
+                if (id != sel) { convs = emptyList() }
+                sel = id; prefs.edit().putInt("sel", id).apply(); showAccounts = false
+            },
+            onAdd = { name ->
+                scope.launch {
+                    try {
+                        val r = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/accounts", JSONObject().put("name", name))) }
+                        sel = r.getInt("id"); prefs.edit().putInt("sel", sel).apply(); convs = emptyList(); tick++
+                    } catch (e: Exception) { error = e.message ?: "Could not add account" }
+                }
+            },
+            onRename = { id, name ->
+                scope.launch {
+                    try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/accounts/$id", JSONObject().put("name", name)) }; tick++ }
+                    catch (e: Exception) { error = e.message ?: "Could not rename" }
+                }
+            },
+            onCommand = { id, c ->
+                scope.launch {
+                    try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/accounts/$id/command", JSONObject().put("command", c)) }; tick++ }
+                    catch (e: Exception) { error = e.message ?: "Command failed" }
+                }
+            },
+            onDelete = { id ->
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { call(url, key, "DELETE", "/api/accounts/$id") }
+                        if (sel == id) { convs = emptyList(); msgs = emptyList() }
+                        tick++
+                    } catch (e: Exception) { error = e.message ?: "Could not delete" }
+                }
+            },
+            onClose = { showAccounts = false }
+        )
+    }
+
+    chatToDelete?.let { num ->
+        AlertDialog(
+            onDismissRequest = { chatToDelete = null },
+            title = { Text("Delete chat?") },
+            text = { Text("All messages and files with +$num on this account will be removed from the app. Your WhatsApp itself is not changed.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    chatToDelete = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                call(url, key, "POST", "/api/thread/delete", JSONObject().put("account", sel).put("number", num))
+                            }
+                            if (openNumber == num) { openNumber = null; msgs = emptyList(); threadAvatar = ""; presence = "unknown" }
+                            convs = convs.filter { it.number != num }
+                            tick++
+                        } catch (e: Exception) { error = e.message ?: "Could not delete" }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { chatToDelete = null }) { Text("Cancel") } }
+        )
+    }
+
+    actionMsg?.let { m ->
+        val mine = m.dir == "out"
+        val sentOk = m.status in listOf("sent", "delivered", "read")
+        AlertDialog(
+            onDismissRequest = { actionMsg = null },
+            title = { Text("Message") },
+            text = {
+                Column {
+                    if (!m.deleted) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            listOf("\uD83D\uDC4D", "\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F").forEach { e ->
+                                TextButton(
+                                    onClick = {
+                                        actionMsg = null
+                                        val send = if (m.myReaction == e) "" else e
+                                        scope.launch {
+                                            try {
+                                                withContext(Dispatchers.IO) {
+                                                    call(url, key, "POST", "/api/messages/react", JSONObject().put("id", m.id).put("emoji", send))
+                                                }
+                                                tick++
+                                            } catch (ex: Exception) { error = ex.message ?: "Could not react" }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(4.dp), modifier = Modifier.widthIn(min = 40.dp)
+                                ) { Text(e, style = MaterialTheme.typography.titleLarge) }
+                            }
+                        }
+                        TextButton(onClick = { actionMsg = null; editing = null; replyTo = m }) { Text("Reply") }
+                        if (mine && sentOk && m.mediaKey.isEmpty() && m.body.isNotEmpty()) {
+                            TextButton(onClick = { actionMsg = null; replyTo = null; editing = m; text = m.body }) { Text("Edit") }
+                        }
+                    }
+                    TextButton(onClick = { actionMsg = null; msgToDelete = m }) { Text("Delete for me") }
+                    if (mine && sentOk && !m.deleted) {
+                        TextButton(onClick = {
+                            actionMsg = null
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/revoke", JSONObject().put("id", m.id)) }
+                                    tick++
+                                } catch (ex: Exception) { error = ex.message ?: "Could not delete for everyone" }
+                            }
+                        }) { Text("Delete for everyone", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { actionMsg = null }) { Text("Close") } }
+        )
+    }
+
+    msgToDelete?.let { m ->
+        AlertDialog(
+            onDismissRequest = { msgToDelete = null },
+            title = { Text("Delete for me?") },
+            text = { Text("It is removed from this app only. If it was already sent, the other person still has it.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    msgToDelete = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/delete", JSONObject().put("id", m.id)) }
+                            msgs = msgs.filter { it.id != m.id }
+                        } catch (e: Exception) { error = e.message ?: "Could not delete" }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { msgToDelete = null }) { Text("Cancel") } }
+        )
     }
 
     if (showCfg) {

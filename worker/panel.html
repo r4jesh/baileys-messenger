@@ -10,14 +10,14 @@
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
 <style>
 :root{
-  --bg:#F3F5F2;--panel:#FFFFFF;--ink:#16231D;--muted:#5E6F66;--line:#DDE4DF;--chip:#E7EDE9;
-  --accent:#0F7B63;--on-accent:#FFFFFF;--out:#D6F0E3;--in:#FFFFFF;
+  --bg:#EFEAE2;--panel:#FFFFFF;--ink:#16231D;--muted:#5E6F66;--line:#DDE4DF;--chip:#E7EDE9;
+  --accent:#008069;--on-accent:#FFFFFF;--out:#D9FDD3;--in:#FFFFFF;
   --ok:#1B9B54;--warn:#B97A06;--bad:#C13F34;
   --font:"Manrope",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 }
 @media (prefers-color-scheme:dark){
-  :root{--bg:#0E1512;--panel:#141D19;--ink:#E7EEE9;--muted:#93A59B;--line:#24332C;--chip:#1C2822;
-  --accent:#3CC4A0;--on-accent:#06231B;--out:#17402F;--in:#1A2621;--ok:#4CCB84;--warn:#E0A93A;--bad:#EE7A70}
+  :root{--bg:#0B141A;--panel:#111B21;--ink:#E7EEE9;--muted:#93A59B;--line:#24332C;--chip:#1C2822;
+  --accent:#00A884;--on-accent:#0B141A;--out:#005C4B;--in:#1F2C34;--ok:#4CCB84;--warn:#E0A93A;--bad:#EE7A70}
 }
 *{box-sizing:border-box}
 html,body{height:100%}
@@ -137,6 +137,14 @@ button,input,textarea{font:inherit;color:inherit}
 .chip{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:999px;background:var(--chip);font-size:13px;font-weight:600;cursor:pointer;border:0;max-width:100%}
 .chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row .icon{flex:none;width:48px;height:48px;border-radius:50%}
+.tk{display:inline-flex;align-items:center}
+.tk .ic{width:14px;height:14px}
+.tk .ic+.ic{margin-left:-9px}
+.tk.read{color:#53BDEB}
+.quote{border-left:4px solid var(--accent);background:rgba(127,127,127,.12);border-radius:8px;padding:4px 8px;margin-bottom:4px;font-size:13px;color:var(--muted);white-space:pre-wrap;overflow:hidden;max-height:3.2em}
+.rx{display:inline-block;margin-top:4px;padding:1px 8px;border-radius:12px;background:var(--chip)}
+.gone{font-style:italic;color:var(--muted)}
+.pres{font-size:12px;color:var(--accent);font-weight:600}
 </style>
 </head>
 <body>
@@ -192,7 +200,7 @@ button,input,textarea{font:inherit;color:inherit}
 const $ = (id) => document.getElementById(id);
 let key = localStorage.getItem('key') || '';
 let sel = Number(localStorage.getItem('sel')) || 0;
-let openNum = null, convs = [], attach = null; let openAv = '';
+let openNum = null, convs = [], attach = null, replyTo = null, editing = null; let openAv = '';
 let accounts = [], timer, sigA = '', sigM = '', shownSel = 0, lastErr = '', tt;
 const qrs = {};
 const COLORS = ['#0F7B63', '#3B6FB6', '#8A5FB5', '#B5683B', '#4F8A3B', '#B5456B'];
@@ -268,13 +276,19 @@ function renderHead() {
     ...(openNum ? [iconBtn('back', 'Back to chats', () => openChat(null))] : []),
     ...(openNum ? [avatarEl('hav', openNum, openAv)] : []),
     h('h2', { textContent: openNum ? '+' + openNum : a.name }),
+    ...(openNum ? [h('small', { id: 'pres', className: 'pres' })] : []),
     h('span', { className: 'pill ' + a.state }, h('i'), STATE[a.state] || a.state),
     h('span', { className: 'sp' }),
+    ...(openNum ? [] : [iconBtn('chat', 'Rename account', async () => {
+      const nm = (prompt('New name for this account:', a.name) || '').trim();
+      if (!nm) return;
+      try { await api('POST', '/api/accounts/' + a.id, { name: nm }); sigA = ''; refresh(); } catch (e) { toast(e.message, true); }
+    })]),
     iconBtn('refresh', 'Restart', () => cmd('restart', 'Restart requested')),
     iconBtn('logout', 'Log out and re-link', () => {
       if (confirm('Log out ' + a.name + '? You will need to scan a new QR code.')) cmd('logout', 'Logging out. A new QR code will appear here.');
     }),
-    iconBtn('trash', 'Delete account', () => del(a), true));
+    ...(openNum ? [iconBtn('trash', 'Delete chat', delChat, true)] : [iconBtn('trash', 'Delete account', () => del(a), true)]));
 }
 
 function qrBox(a) {
@@ -357,14 +371,56 @@ function mediaEl(m) {
 
 function bubble(m) {
   const out = m.direction === 'out';
-  const foot = h('div', { className: 'foot' }, fmt(m.created_at));
-  if (out && m.status !== 'failed') foot.append(ic(m.status === 'sent' ? 'check' : 'clock', 14));
+  const foot = h('div', { className: 'foot' }, (m.edited && !m.deleted ? 'Edited  ' : '') + fmt(m.created_at));
+  if (out && m.status !== 'failed') {
+    if (m.status === 'delivered' || m.status === 'read') foot.append(h('span', { className: 'tk ' + m.status, title: m.status }, ic('check', 14), ic('check', 14)));
+    else foot.append(ic(m.status === 'sent' ? 'check' : 'clock', 14));
+  }
   const kids = [];
-  if (m.media_key) kids.push(mediaEl(m));
-  if (m.body) kids.push(h('div', { className: 'txt', textContent: m.body }));
+  if (m.reply_text && !m.deleted) kids.push(h('div', { className: 'quote', textContent: m.reply_text }));
+  if (m.deleted) kids.push(h('div', { className: 'gone', textContent: out ? 'You deleted this message' : 'This message was deleted' }));
+  else {
+    if (m.media_key) kids.push(mediaEl(m));
+    if (m.body) kids.push(h('div', { className: 'txt', textContent: m.body }));
+  }
+  const rx = [m.reaction, m.my_reaction].filter((x, i, a) => x && a.indexOf(x) === i);
+  if (rx.length) kids.push(h('div', {}, h('span', { className: 'rx', textContent: rx.join(' ') })));
   kids.push(foot);
   if (out && m.status === 'failed') kids.push(h('div', { className: 'fail', textContent: 'Not sent: ' + (m.error || 'unknown error') }));
-  return h('div', { className: 'b ' + (out ? 'out' : 'in') }, ...kids);
+  const bub = h('div', { className: 'b ' + (out ? 'out' : 'in') }, ...kids);
+  bub.oncontextmenu = (ev) => { ev.preventDefault(); msgMenu(m); };
+  return bub;
+}
+
+async function msgMenu(m) {
+  const mine = m.direction === 'out', sentOk = ['sent', 'delivered', 'read'].includes(m.status);
+  const opts = [];
+  if (!m.deleted) { opts.push('r:React'); opts.push('p:Reply'); if (mine && sentOk && !m.media_key && m.body) opts.push('e:Edit'); }
+  opts.push('d:Delete for me');
+  if (mine && sentOk && !m.deleted) opts.push('x:Delete for everyone');
+  const ans = (prompt('Message options (type the letter):\n' + opts.map((o) => o.replace(':', '  =  ')).join('\n')) || '').trim().toLowerCase();
+  try {
+    if (ans === 'r') {
+      const e = prompt('Emoji to react with (leave empty to remove):', m.my_reaction || '\uD83D\uDC4D');
+      if (e === null) return;
+      await api('POST', '/api/messages/react', { id: m.id, emoji: e.trim() });
+    } else if (ans === 'p') { replyTo = m; editing = null; renderBar(); return; }
+    else if (ans === 'e') { editing = m; replyTo = null; $('text').value = m.body; autosize(); renderBar(); return; }
+    else if (ans === 'd') { if (!confirm('Delete from this app only?')) return; await api('POST', '/api/messages/delete', { id: m.id }); }
+    else if (ans === 'x') { if (!confirm('Delete for everyone? This cannot be undone.')) return; await api('POST', '/api/messages/revoke', { id: m.id }); }
+    else return;
+    sigM = ''; refresh();
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderBar() {
+  const c = $('attchip');
+  const label = editing ? 'Editing: ' + editing.body : replyTo ? 'Replying to: ' + (replyTo.body || replyTo.reply_text || 'media') : '';
+  if (label) {
+    c.hidden = false;
+    c.replaceChildren(h('button', { type: 'button', className: 'chip', title: 'Cancel', onclick: () => { if (editing) $('text').value = ''; editing = null; replyTo = null; renderBar(); } },
+      h('span', { textContent: label + '  (click to cancel)' })));
+  } else renderChip();
 }
 
 function renderConvs() {
@@ -383,7 +439,14 @@ function renderConvs() {
       h('span', { className: 'ct' }, h('span', { textContent: fmt(c.ts) }), c.unread ? h('span', { className: 'badge', textContent: String(c.unread) }) : '')))));
 }
 
+async function delChat() {
+  if (!openNum || !confirm('Delete the whole chat with +' + openNum + '? Messages and files are removed from the app. Your WhatsApp itself is not changed.')) return;
+  try { await api('POST', '/api/thread/delete', { account: sel, number: openNum }); toast('Chat deleted'); openChat(null); }
+  catch (e) { toast(e.message, true); }
+}
+
 function openChat(n) {
+  replyTo = null; editing = null; renderChip();
   openNum = n; openAv = ''; sigM = ''; shownSel = 0;
   if (n) { $('num').value = n; localStorage.setItem('num', n); }
   renderHead(); refresh();
@@ -419,7 +482,11 @@ async function refresh() {
       const list = tr.messages.reverse();
       if ((tr.avatar || '') !== openAv) { openAv = tr.avatar || ''; renderHead(); }
       api('POST', '/api/thread/read', { account: sel, number: openNum }).catch(() => {});
-      const sm = JSON.stringify(['t', sel, openNum, list.map((m) => [m.id, m.status])]);
+      api('GET', '/api/presence?account=' + sel + '&number=' + openNum).then((r) => {
+        const el = $('pres');
+        if (el) el.textContent = { composing: 'typing...', recording: 'recording audio...', available: 'online' }[r.state] || '';
+      }).catch(() => {});
+      const sm = JSON.stringify(['t', sel, openNum, list.map((m) => [m.id, m.status, m.reaction, m.my_reaction, m.edited, m.deleted, m.body])]);
       if (sm !== sigM) { sigM = sm; renderThread(list); }
     } else if (sigM !== 'none') { sigM = 'none'; $('thread').replaceChildren(); }
     lastErr = '';
@@ -476,6 +543,7 @@ $('file').onchange = () => {
 };
 function renderChip() {
   const c = $('attchip');
+  if (!attach && (editing || replyTo)) return renderBar();
   if (!attach) { c.hidden = true; c.replaceChildren(); $('file').value = ''; return; }
   c.hidden = false;
   c.replaceChildren(h('button', { type: 'button', className: 'chip', title: 'Remove attachment', onclick: () => { attach = null; renderChip(); } },
@@ -489,7 +557,12 @@ $('composer').onsubmit = async (ev) => {
   if (!number || (!message && !attach)) return toast('Enter a recipient and a message', true);
   const btn = $('send'); btn.disabled = true;
   try {
+    if (editing) {
+      await api('POST', '/api/messages/edit', { id: editing.id, text: message });
+      editing = null; $('text').value = ''; autosize(); renderBar(); toast('Edited'); sigM = ''; refresh(); btn.disabled = !sel; return;
+    }
     const body = { account: sel, number, message };
+    if (replyTo) body.reply_id = replyTo.id;
     if (attach) {
       const mime = attach.type || 'application/octet-stream';
       const r = await fetch('/api/media?name=' + encodeURIComponent(attach.name) + '&mime=' + encodeURIComponent(mime), {
@@ -501,7 +574,7 @@ $('composer').onsubmit = async (ev) => {
       body.media_type = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : 'document';
     }
     await api('POST', '/api/messages', body);
-    $('text').value = ''; autosize(); attach = null; renderChip();
+    $('text').value = ''; autosize(); attach = null; replyTo = null; renderChip();
     toast('Message queued');
     const clean = number.replace(/\D/g, '');
     if (!openNum && clean) openChat(clean.length === 10 ? '91' + clean : clean); else refresh();

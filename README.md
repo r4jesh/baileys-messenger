@@ -55,3 +55,14 @@ Option B (wrangler, from a PC or Termux; may not install in Termux):
 ## Android app
 Android Studio > new Empty Activity (package com.example.messenger), replace MainActivity.kt
 with android/MainActivity.kt, add <uses-permission android:name="android.permission.INTERNET"/>.
+
+## Update v3: photos/files + per-number chats (existing install)
+1. Cloudflare dashboard > Storage & Databases > KV > Create namespace "wa-media".
+2. Worker > Settings > Bindings: add KV namespace binding, name MEDIA -> wa-media.
+   (If you deploy with GitHub/wrangler instead: put the namespace id in worker/wrangler.toml.)
+3. D1 console: run worker/migration-002-media.sql ONCE (it only adds columns, no data is lost).
+   Do NOT run schema.sql again, it drops tables.
+4. Deploy the new worker (paste worker/worker.bundle.js, or push to GitHub).
+5. Relay phone (Termux): replace index.js, then restart:  tmux kill-session -t wa ; tmux new -s wa 'bash ~/baileys-messenger/start.sh'
+6. Build/install the new APK (GitHub Actions > Build Android APK).
+Notes: files are stored in KV for 30 days, max 25 MB each (app limits uploads to 20 MB).

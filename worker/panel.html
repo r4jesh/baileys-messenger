@@ -118,6 +118,25 @@ button,input,textarea{font:inherit;color:inherit}
   .b{max-width:86%}
   .toast{top:auto;bottom:calc(160px + env(safe-area-inset-bottom))}
 }
+
+/* chats list + media */
+.convs{display:flex;flex-direction:column;margin:-16px -20px;min-height:0}
+.conv{display:flex;align-items:center;gap:12px;width:100%;padding:12px 20px;border:0;border-bottom:1px solid var(--line);background:transparent;text-align:left;cursor:pointer}
+.conv:hover{background:var(--chip)}
+.conv .cav{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-weight:800;background:var(--out);flex:none;overflow:hidden}
+.cav img,.hav img{width:100%;height:100%;object-fit:cover;display:block}
+.hav{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:13px;background:var(--out);flex:none;overflow:hidden}
+.conv .cm{flex:1;min-width:0;display:grid}
+.conv .cm b{font-weight:700}
+.conv .cm small{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.conv .ct{display:grid;justify-items:end;gap:4px;font-size:11px;color:var(--muted)}
+.badge{min-width:20px;padding:1px 7px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-weight:700;text-align:center}
+.media{display:block;max-width:100%;max-height:320px;border-radius:12px;margin:2px 0 4px;cursor:pointer;object-fit:cover}
+.fileb{display:grid;gap:2px;padding:8px 12px;margin:2px 0 4px;border-radius:12px;background:var(--chip);cursor:pointer;border:0;text-align:left;width:100%}
+.fileb small{color:var(--muted)}
+.chip{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:999px;background:var(--chip);font-size:13px;font-weight:600;cursor:pointer;border:0;max-width:100%}
+.chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .icon{flex:none;width:48px;height:48px;border-radius:50%}
 </style>
 </head>
 <body>
@@ -155,7 +174,10 @@ button,input,textarea{font:inherit;color:inherit}
     </div>
     <form class="composer" id="composer">
       <input class="field num" id="num" inputmode="tel" placeholder="Recipient, e.g. 9876543210" aria-label="Recipient number" autocomplete="off">
+      <div id="attchip" hidden></div>
       <div class="row">
+        <button class="icon" id="attach" type="button" title="Attach photo or file" aria-label="Attach photo or file"></button>
+        <input id="file" type="file" hidden>
         <textarea id="text" rows="1" placeholder="Message" aria-label="Message"></textarea>
         <button class="send" id="send" type="submit" aria-label="Send message"></button>
       </div>
@@ -170,6 +192,7 @@ button,input,textarea{font:inherit;color:inherit}
 const $ = (id) => document.getElementById(id);
 let key = localStorage.getItem('key') || '';
 let sel = Number(localStorage.getItem('sel')) || 0;
+let openNum = null, convs = [], attach = null; let openAv = '';
 let accounts = [], timer, sigA = '', sigM = '', shownSel = 0, lastErr = '', tt;
 const qrs = {};
 const COLORS = ['#0F7B63', '#3B6FB6', '#8A5FB5', '#B5683B', '#4F8A3B', '#B5456B'];
@@ -198,6 +221,8 @@ const ICONS = {
   check: '<path d="M20 6 9 17l-5-5"/>',
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
+  clip: '<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
   warn: '<path d="m10.3 3.9-8.5 14.7A2 2 0 0 0 3.5 21.6h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
 };
 const ic = (n, size) => {
@@ -240,7 +265,9 @@ function renderHead() {
   const a = cur();
   if (!a) { $('head').replaceChildren(h('h2', { textContent: 'WhatsApp accounts' })); return; }
   $('head').replaceChildren(
-    h('h2', { textContent: a.name }),
+    ...(openNum ? [iconBtn('back', 'Back to chats', () => openChat(null))] : []),
+    ...(openNum ? [avatarEl('hav', openNum, openAv)] : []),
+    h('h2', { textContent: openNum ? '+' + openNum : a.name }),
     h('span', { className: 'pill ' + a.state }, h('i'), STATE[a.state] || a.state),
     h('span', { className: 'sp' }),
     iconBtn('refresh', 'Restart', () => cmd('restart', 'Restart requested')),
@@ -292,17 +319,74 @@ function renderBanner() {
   b.replaceChildren();
 }
 
+const blobs = {};
+async function fetchBlob(m) {
+  if (blobs[m.media_key]) return blobs[m.media_key];
+  const r = await fetch('/api/media/' + m.media_key, { headers: { 'x-api-key': key } });
+  if (!r.ok) throw new Error('expired or unavailable');
+  const url = URL.createObjectURL(await r.blob());
+  blobs[m.media_key] = url;
+  return url;
+}
+function avatarEl(cls, number, avKey) {
+  const el = h('span', { className: cls, textContent: number.slice(-2) });
+  if (avKey) {
+    fetchBlob({ media_key: avKey }).then((u) => { el.textContent = ''; el.append(h('img', { src: u, alt: '' })); }).catch(() => {});
+  }
+  return el;
+}
+function mediaEl(m) {
+  if (m.media_type === 'image' || m.media_type === 'sticker') {
+    const img = h('img', { className: 'media', alt: 'Photo', loading: 'lazy' });
+    fetchBlob(m).then((u) => { img.src = u; img.onclick = () => window.open(u, '_blank'); })
+      .catch(() => { img.replaceWith(h('small', { textContent: 'Photo unavailable (expired?)' })); });
+    return img;
+  }
+  const label = { video: 'Video', audio: 'Audio' }[m.media_type] || 'File';
+  const b = h('button', { type: 'button', className: 'fileb' },
+    h('b', { textContent: m.media_name || label }), h('small', { textContent: label + ' - click to open' }));
+  b.onclick = async () => {
+    try {
+      const u = await fetchBlob(m);
+      const a = h('a', { href: u, download: m.media_name || 'file', target: '_blank' });
+      document.body.append(a); a.click(); a.remove();
+    } catch (e) { toast(e.message, true); }
+  };
+  return b;
+}
+
 function bubble(m) {
   const out = m.direction === 'out';
-  const who = h('button', {
-    type: 'button', className: 'who', textContent: '+' + m.number, title: 'Reply to this number',
-    onclick: () => { $('num').value = m.number; localStorage.setItem('num', m.number); $('text').focus(); },
-  });
   const foot = h('div', { className: 'foot' }, fmt(m.created_at));
   if (out && m.status !== 'failed') foot.append(ic(m.status === 'sent' ? 'check' : 'clock', 14));
-  const kids = [who, h('div', { className: 'txt', textContent: m.body }), foot];
+  const kids = [];
+  if (m.media_key) kids.push(mediaEl(m));
+  if (m.body) kids.push(h('div', { className: 'txt', textContent: m.body }));
+  kids.push(foot);
   if (out && m.status === 'failed') kids.push(h('div', { className: 'fail', textContent: 'Not sent: ' + (m.error || 'unknown error') }));
   return h('div', { className: 'b ' + (out ? 'out' : 'in') }, ...kids);
+}
+
+function renderConvs() {
+  const t = $('thread');
+  if (!convs.length) {
+    t.replaceChildren(h('div', { className: 'empty' }, ic('chat'),
+      h('h3', { textContent: 'No chats on this account yet' }),
+      h('p', { textContent: 'Enter a number below and send the first message.' })));
+    return;
+  }
+  const prev = (c) => (c.direction === 'out' ? 'You: ' : '') + (c.body || ({ image: 'Photo', video: 'Video', audio: 'Audio' }[c.media_type] || (c.media_type ? 'File' : '')));
+  t.replaceChildren(h('div', { className: 'convs' }, ...convs.map((c) =>
+    h('button', { type: 'button', className: 'conv', onclick: () => openChat(c.number) },
+      avatarEl('cav', c.number, c.avatar),
+      h('span', { className: 'cm' }, h('b', { textContent: '+' + c.number }), h('small', { textContent: prev(c) })),
+      h('span', { className: 'ct' }, h('span', { textContent: fmt(c.ts) }), c.unread ? h('span', { className: 'badge', textContent: String(c.unread) }) : '')))));
+}
+
+function openChat(n) {
+  openNum = n; openAv = ''; sigM = ''; shownSel = 0;
+  if (n) { $('num').value = n; localStorage.setItem('num', n); }
+  renderHead(); refresh();
 }
 
 function renderThread(list) {
@@ -326,10 +410,18 @@ async function refresh() {
     const sa = JSON.stringify([accounts, sel]);
     if (sa !== sigA) { sigA = sa; renderAccounts(); renderHead(); renderBanner(); }
     $('send').disabled = !sel;
-    let list = [];
-    if (sel) list = (await api('GET', '/api/messages?account=' + sel + '&limit=80')).messages.reverse();
-    const sm = JSON.stringify([sel, list.map((m) => [m.id, m.status])]);
-    if (sm !== sigM) { sigM = sm; renderThread(list); }
+    if (sel && !openNum) {
+      convs = (await api('GET', '/api/conversations?account=' + sel)).conversations;
+      const sc = JSON.stringify(['c', sel, convs]);
+      if (sc !== sigM) { sigM = sc; renderConvs(); }
+    } else if (sel && openNum) {
+      const tr = await api('GET', '/api/thread?account=' + sel + '&number=' + openNum + '&limit=80');
+      const list = tr.messages.reverse();
+      if ((tr.avatar || '') !== openAv) { openAv = tr.avatar || ''; renderHead(); }
+      api('POST', '/api/thread/read', { account: sel, number: openNum }).catch(() => {});
+      const sm = JSON.stringify(['t', sel, openNum, list.map((m) => [m.id, m.status])]);
+      if (sm !== sigM) { sigM = sm; renderThread(list); }
+    } else if (sigM !== 'none') { sigM = 'none'; $('thread').replaceChildren(); }
     lastErr = '';
   } catch (e) {
     if (e.message === 'unauthorized') { localStorage.removeItem('key'); key = ''; showLogin('That app key was not accepted.'); }
@@ -338,7 +430,7 @@ async function refresh() {
 }
 
 function select(id) {
-  sel = id; localStorage.setItem('sel', id);
+  sel = id; localStorage.setItem('sel', id); openNum = null; renderHead();
   sigA = ''; sigM = '';
   refresh();
 }
@@ -374,17 +466,47 @@ $('text').addEventListener('keydown', (e) => {
 $('num').value = localStorage.getItem('num') || '';
 $('num').addEventListener('input', () => localStorage.setItem('num', $('num').value));
 
+$('attach').append(ic('clip'));
+$('attach').onclick = () => $('file').click();
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  if (!f) return;
+  if (f.size > 20 * 1024 * 1024) { $('file').value = ''; return toast('File too large (max 20 MB)', true); }
+  attach = f; renderChip();
+};
+function renderChip() {
+  const c = $('attchip');
+  if (!attach) { c.hidden = true; c.replaceChildren(); $('file').value = ''; return; }
+  c.hidden = false;
+  c.replaceChildren(h('button', { type: 'button', className: 'chip', title: 'Remove attachment', onclick: () => { attach = null; renderChip(); } },
+    ic('clip', 14), h('span', { textContent: attach.name + '  (click to remove)' })));
+}
+
 $('composer').onsubmit = async (ev) => {
   ev.preventDefault();
   const number = $('num').value.trim(), message = $('text').value.trim();
   if (!sel) return toast('Add an account first', true);
-  if (!number || !message) return toast('Enter a recipient and a message', true);
+  if (!number || (!message && !attach)) return toast('Enter a recipient and a message', true);
+  const btn = $('send'); btn.disabled = true;
   try {
-    await api('POST', '/api/messages', { account: sel, number, message });
-    $('text').value = ''; autosize();
+    const body = { account: sel, number, message };
+    if (attach) {
+      const mime = attach.type || 'application/octet-stream';
+      const r = await fetch('/api/media?name=' + encodeURIComponent(attach.name) + '&mime=' + encodeURIComponent(mime), {
+        method: 'POST', headers: { 'x-api-key': key, 'content-type': 'application/octet-stream' }, body: attach,
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'Upload failed');
+      body.media_key = j.key; body.media_name = attach.name; body.media_mime = mime;
+      body.media_type = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : 'document';
+    }
+    await api('POST', '/api/messages', body);
+    $('text').value = ''; autosize(); attach = null; renderChip();
     toast('Message queued');
-    refresh();
+    const clean = number.replace(/\D/g, '');
+    if (!openNum && clean) openChat(clean.length === 10 ? '91' + clean : clean); else refresh();
   } catch (e) { toast(e.message, true); }
+  btn.disabled = !sel;
 };
 
 $('loginform').onsubmit = (ev) => {

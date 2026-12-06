@@ -3,6 +3,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  downloadMediaMessage,
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
 import fs from 'node:fs'
@@ -23,7 +24,8 @@ if (!WORKER_URL || !RELAY_KEY) {
 
 const sessions = new Map() // id (string) -> { sock, status, qr, stopped }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const authDir = (id) => `auth/${id}`
+const AUTH_ROOT = process.env.AUTH_DIR || 'auth'
+const authDir = (id) => `${AUTH_ROOT}/${id}`
 
 const toJid = (num) => {
   let n = String(num).replace(/\D/g, '')
@@ -39,6 +41,41 @@ async function relay(path, body = {}) {
   })
   if (!r.ok) throw new Error(`Worker ${r.status}`)
   return r.json()
+}
+
+
+const MAX_MEDIA = 25 * 1024 * 1024
+const MEDIA_KINDS = {
+  imageMessage: 'image', videoMessage: 'video', audioMessage: 'audio',
+  documentMessage: 'document', stickerMessage: 'sticker',
+}
+
+// unwrap ephemeral / view-once wrappers so the real message is visible
+function unwrap(message) {
+  let m = message
+  for (let i = 0; i < 4; i++) {
+    const inner = m?.ephemeralMessage?.message || m?.viewOnceMessage?.message ||
+      m?.viewOnceMessageV2?.message || m?.documentWithCaptionMessage?.message
+    if (!inner) break
+    m = inner
+  }
+  return m
+}
+
+async function uploadMedia(buf, name, mime) {
+  const r = await fetch(`${WORKER_URL}/api/relay/media?name=${encodeURIComponent(name)}&mime=${encodeURIComponent(mime)}`, {
+    method: 'POST',
+    headers: { 'x-api-key': RELAY_KEY, 'content-type': 'application/octet-stream' },
+    body: buf,
+  })
+  if (!r.ok) throw new Error(`media upload ${r.status}`)
+  return (await r.json()).key
+}
+
+async function downloadFromWorker(key) {
+  const r = await fetch(`${WORKER_URL}/api/relay/media/${key}`, { headers: { 'x-api-key': RELAY_KEY } })
+  if (!r.ok) throw new Error(`media fetch ${r.status}`)
+  return Buffer.from(await r.arrayBuffer())
 }
 
 async function startSession(id, name) {
@@ -84,16 +121,64 @@ async function startSession(id, name) {
       if (jid.endsWith('@g.us')) continue
       // Baileys 7 may give an internal LID; use the real phone-number JID when WhatsApp provides it
       const from = jid.endsWith('@lid') ? (m.key.remoteJidAlt || jid) : jid
+      const msg = unwrap(m.message)
       const text =
-        m.message.conversation ||
-        m.message.extendedTextMessage?.text ||
-        m.message.imageMessage?.caption ||
+        msg.conversation ||
+        msg.extendedTextMessage?.text ||
+        msg.imageMessage?.caption ||
+        msg.videoMessage?.caption ||
+        msg.documentMessage?.caption ||
         ''
-      if (!text) continue
-      console.log(`[${id}] ${from}: ${text}`)
-      relay('/api/relay/incoming', { account: Number(id), number: from.split('@')[0], body: text }).catch(() => {})
+      const kindKey = Object.keys(MEDIA_KINDS).find((k) => msg[k])
+      const number = from.split('@')[0]
+
+      ;(async () => {
+        const payload = { account: Number(id), number, body: text }
+        if (kindKey) {
+          const info = msg[kindKey]
+          payload.media_type = MEDIA_KINDS[kindKey]
+          payload.media_mime = info.mimetype || 'application/octet-stream'
+          payload.media_name = info.fileName || `${MEDIA_KINDS[kindKey]}`
+          try {
+            if (Number(info.fileLength || 0) > MAX_MEDIA) throw new Error('too large')
+            const buf = await downloadMediaMessage(m, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage })
+            payload.media_key = await uploadMedia(buf, payload.media_name, payload.media_mime)
+          } catch (e) {
+            console.log(`[${id}] media skipped:`, e.message)
+            payload.body = (text ? text + '\n' : '') + `[${payload.media_type} could not be loaded]`
+            delete payload.media_type
+          }
+        }
+        if (!payload.body && !payload.media_key) return
+        console.log(`[${id}] ${from}: ${payload.body || '[' + (payload.media_type || 'media') + ']'}`)
+        await relay('/api/relay/incoming', payload)
+      })().catch((e) => console.log(`[${id}] incoming error:`, e.message))
     }
   })
+}
+
+// fetch profile pictures for numbers the Worker says are missing/stale (max 5 per cycle)
+async function refreshAvatars() {
+  const { todo } = await relay('/api/relay/avatar-todo')
+  for (const t of todo || []) {
+    const s = sessions.get(String(t.account_id))
+    if (!s || s.status !== 'online') continue
+    let mediaKey = null
+    try {
+      const url = await s.sock.profilePictureUrl(toJid(t.number), 'image') // throws / undefined if hidden or none
+      if (url) {
+        const r = await fetch(url)
+        if (r.ok) {
+          const buf = Buffer.from(await r.arrayBuffer())
+          if (buf.length && buf.length < 2 * 1024 * 1024) {
+            mediaKey = await uploadMedia(buf, `avatar-${t.number}.jpg`, r.headers.get('content-type') || 'image/jpeg')
+          }
+        }
+      }
+    } catch (e) { /* no picture or hidden: store as empty so we do not retry for 3 days */ }
+    await relay('/api/relay/avatar', { account: t.account_id, number: t.number, media_key: mediaKey }).catch(() => {})
+    await sleep(800)
+  }
 }
 
 async function stopSession(id) {
@@ -106,13 +191,24 @@ async function stopSession(id) {
   console.log(`[${id}] removed`)
 }
 
-async function send(id, number, text) {
+async function send(id, job) {
   const s = sessions.get(String(id))
   if (!s || s.status !== 'online') throw new Error('account offline')
-  const jid = toJid(number)
+  const jid = toJid(job.number)
   const [r] = await s.sock.onWhatsApp(jid)
   if (!r?.exists) throw new Error('Number is not on WhatsApp')
-  return s.sock.sendMessage(r.jid, { text })
+  if (!job.media_key) return s.sock.sendMessage(r.jid, { text: job.body })
+
+  const buf = await downloadFromWorker(job.media_key)
+  if (buf.length > MAX_MEDIA) throw new Error('file too large')
+  const caption = job.body || undefined
+  const mimetype = job.media_mime || 'application/octet-stream'
+  let content
+  if (job.media_type === 'image') content = { image: buf, caption, mimetype }
+  else if (job.media_type === 'video') content = { video: buf, caption, mimetype }
+  else if (job.media_type === 'audio') content = { audio: buf, mimetype }
+  else content = { document: buf, caption, mimetype, fileName: job.media_name || 'file' }
+  return s.sock.sendMessage(r.jid, content)
 }
 
 while (true) {
@@ -133,6 +229,8 @@ while (true) {
     }
     for (const id of [...sessions.keys()]) if (!wanted.has(id)) await stopSession(id)
 
+    refreshAvatars().catch((e) => console.log('avatar error:', e.message))
+
     // each account sends its own queue, with a random gap between messages
     const byAcc = {}
     for (const j of jobs) (byAcc[j.account_id] ||= []).push(j)
@@ -140,7 +238,7 @@ while (true) {
       Object.values(byAcc).map(async (list) => {
         for (const j of list) {
           try {
-            await send(j.account_id, j.number, j.body)
+            await send(j.account_id, j)
             await relay('/api/relay/status', { id: j.id, status: 'sent' })
           } catch (e) {
             await relay('/api/relay/status', { id: j.id, status: 'failed', error: e.message }).catch(() => {})
@@ -152,5 +250,5 @@ while (true) {
   } catch (e) {
     console.log('sync error:', e.message)
   }
-  await sleep(1000)
+  await sleep(3000)
 }

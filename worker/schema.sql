@@ -1,4 +1,5 @@
--- Resets the earlier single-account test tables.
+-- DANGER: this file DROPS all tables and deletes every message and account.
+-- Run it only on a brand new database. For existing installs use migration-002-media.sql instead.
 DROP TABLE IF EXISTS messages;
 DROP TABLE IF EXISTS meta;
 DROP TABLE IF EXISTS accounts;

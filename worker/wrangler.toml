@@ -7,6 +7,10 @@ binding = "DB"
 database_name = "wa-messenger"
 database_id = "6d4023ce-f812-479d-8ebc-d1fc844853b0"
 
+[[kv_namespaces]]
+binding = "MEDIA"
+id = "179b2095073c482f860463cfca8e4bb5"
+
 # lets worker.js import panel.html as text
 [[rules]]
 type = "Text"

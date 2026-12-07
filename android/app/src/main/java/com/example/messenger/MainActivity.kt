@@ -20,6 +20,15 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -435,7 +444,7 @@ fun Composer(
             }
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 IconButton(onClick = onAttach, modifier = Modifier.size(52.dp)) {
-                    Icon(Icons.Filled.Add, contentDescription = "Attach photo or file")
+                    Icon(Icons.Filled.AttachFile, contentDescription = "Attach photo or file")
                 }
                 OutlinedTextField(
                     text, onText,
@@ -452,7 +461,7 @@ fun Composer(
                     FilledIconButton(onClick = onMic, modifier = Modifier.size(52.dp),
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = if (recording) MaterialTheme.colorScheme.error else fabColor(), contentColor = Color.White)) {
-                        Text(if (recording) "■" else "🎤")
+                        Icon(if (recording) Icons.Filled.Stop else Icons.Filled.Mic, contentDescription = if (recording) "Stop and send voice message" else "Record voice message")
                     }
                 } else
                 FilledIconButton(onClick = onSend, enabled = canSend, modifier = Modifier.size(52.dp),
@@ -569,14 +578,14 @@ fun AccountManager(
                             }
                             if (a.id == selected) Icon(Icons.Filled.Check, contentDescription = "Current", tint = MaterialTheme.colorScheme.primary)
                             if (a.state == "qr" && a.qr.isNotEmpty()) {
-                                TextButton(onClick = { openQr = if (openQr == a.id) null else a.id }) { Text(if (openQr == a.id) "Hide QR" else "Link") }
+                                TextButton(onClick = { openQr = if (openQr == a.id) null else a.id }) { Icon(Icons.Filled.QrCode2, contentDescription = null); Spacer(Modifier.width(6.dp)); Text(if (openQr == a.id) "Hide QR" else "Link") }
                             }
                             Box {
                                 IconButton(onClick = { menuFor = a.id }) { Icon(Icons.Filled.MoreVert, contentDescription = "Account options") }
                                 DropdownMenu(expanded = menuFor == a.id, onDismissRequest = { menuFor = null }) {
-                                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = a; renameText = a.name })
-                                    DropdownMenuItem(text = { Text("Restart") }, onClick = { menuFor = null; onCommand(a.id, "restart") })
-                                    DropdownMenuItem(text = { Text("Log out and re-link") }, onClick = { menuFor = null; confirmLogout = a })
+                                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = a; renameText = a.name }, leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) })
+                                    DropdownMenuItem(text = { Text("Restart") }, onClick = { menuFor = null; onCommand(a.id, "restart") }, leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) })
+                                    DropdownMenuItem(text = { Text("Log out and re-link") }, onClick = { menuFor = null; confirmLogout = a }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null) })
                                     DropdownMenuItem(
                                         text = { Text("Delete account", color = MaterialTheme.colorScheme.error) },
                                         onClick = { menuFor = null; confirmDelete = a },
@@ -1108,12 +1117,12 @@ fun MessengerScreen() {
                                 ) { Text(e, style = MaterialTheme.typography.titleLarge) }
                             }
                         }
-                        TextButton(onClick = { actionMsg = null; editing = null; replyTo = m }) { Text("Reply") }
+                        TextButton(onClick = { actionMsg = null; editing = null; replyTo = m }) { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Reply") }
                         if (mine && sentOk && m.mediaKey.isEmpty() && m.body.isNotEmpty()) {
-                            TextButton(onClick = { actionMsg = null; replyTo = null; editing = m; text = m.body }) { Text("Edit") }
+                            TextButton(onClick = { actionMsg = null; replyTo = null; editing = m; text = m.body }) { Icon(Icons.Filled.Edit, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Edit") }
                         }
                     }
-                    TextButton(onClick = { actionMsg = null; msgToDelete = m }) { Text("Delete for me") }
+                    TextButton(onClick = { actionMsg = null; msgToDelete = m }) { Icon(Icons.Filled.Delete, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Delete for me") }
                     if (mine && sentOk && !m.deleted) {
                         TextButton(onClick = {
                             actionMsg = null
@@ -1123,7 +1132,7 @@ fun MessengerScreen() {
                                     tick++
                                 } catch (ex: Exception) { error = ex.message ?: "Could not delete for everyone" }
                             }
-                        }) { Text("Delete for everyone", color = MaterialTheme.colorScheme.error) }
+                        }) { Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(8.dp)); Text("Delete for everyone", color = MaterialTheme.colorScheme.error) }
                     }
                 }
             },

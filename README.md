@@ -104,3 +104,6 @@ Steps (about 10 minutes):
    It prints progress and can be run again safely.
 6. No change is needed in the app or the relay.
 Do not change or remove ENC_KEY afterwards: with a missing or wrong key the app shows "[encrypted: ENC_KEY missing]" or "[could not decrypt]" instead of the text, and files do not open. Putting the right key back fixes it.
+
+## Update v8: real icons instead of emoji
+Microphone/stop, paperclip, reply, edit, delete, delete-for-everyone, restart, log out and QR now use Material icons. The six reaction emojis stay emojis (they are the reaction itself). This adds the material-icons-extended library, so the APK grows a few MB; no migration or worker change is needed, just build and install the new APK.

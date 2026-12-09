@@ -156,12 +156,12 @@ fun LocationDialog(onSend: (Double, Double, String) -> Unit, onClose: () -> Unit
         if (provider == null) { err = "Turn on location in your phone settings."; return }
         busy = true; err = ""
         try {
-            LocationManagerCompat.getCurrentLocation(lm, provider, null, ContextCompat.getMainExecutor(ctx)) { loc ->
+            LocationManagerCompat.getCurrentLocation(lm, provider, null, ContextCompat.getMainExecutor(ctx), androidx.core.util.Consumer<android.location.Location?> { loc ->
                 busy = false
                 if (loc != null) {
                     latText = "%.6f".format(Locale.US, loc.latitude); lngText = "%.6f".format(Locale.US, loc.longitude)
                 } else err = "Could not get your location. Try again, ideally outdoors."
-            }
+            })
         } catch (e: SecurityException) {
             busy = false; err = "Location permission is needed."
         }

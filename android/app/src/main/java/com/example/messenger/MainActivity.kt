@@ -479,6 +479,8 @@ fun MediaView(m: Msg, url: String, key: String) {
             }
         }
     }
+    if (viewer) ImageViewerDialog(m.mediaKey, url, key) { viewer = false }
+    if (video) VideoPlayerDialog(m.mediaKey, m.mediaMime, url, key) { video = false }
 }
 
 @Composable
@@ -549,8 +551,6 @@ fun Composer(
             }
         }
     }
-    if (viewer) ImageViewerDialog(m.mediaKey, url, key) { viewer = false }
-    if (video) VideoPlayerDialog(m.mediaKey, m.mediaMime, url, key) { video = false }
 }
 
 @Composable

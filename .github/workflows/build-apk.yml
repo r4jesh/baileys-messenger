@@ -29,7 +29,27 @@ jobs:
 
       - name: Build debug APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        shell: bash
+        run: |
+          set +e
+          gradle assembleDebug --no-daemon --console=plain > build.log 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            echo "=================== REAL ERRORS ==================="
+            grep -E "^e: |What went wrong|Execution failed|AAPT|Could not resolve|error:" -A3 build.log | head -80
+            grep -E "^e: " build.log | head -10 | while IFS= read -r line; do echo "::error::${line:0:900}"; done
+            {
+              echo '### Build errors'
+              echo '```'
+              grep -E "^e: |What went wrong|Execution failed|AAPT|Could not resolve" -A3 build.log | head -80
+              echo '```'
+              echo '### Last 40 log lines'
+              echo '```'
+              tail -40 build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $code
 
       - uses: actions/upload-artifact@v4
         with:

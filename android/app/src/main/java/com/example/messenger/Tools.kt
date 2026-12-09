@@ -156,12 +156,39 @@ fun LocationDialog(onSend: (Double, Double, String) -> Unit, onClose: () -> Unit
         if (provider == null) { err = "Turn on location in your phone settings."; return }
         busy = true; err = ""
         try {
-            LocationManagerCompat.getCurrentLocation(lm, provider, null, ContextCompat.getMainExecutor(ctx), androidx.core.util.Consumer<android.location.Location?> { loc ->
+            val last = lm.getLastKnownLocation(provider)
+            val fresh = last != null && System.currentTimeMillis() - last.time < 2 * 60 * 1000
+            if (fresh) {
                 busy = false
-                if (loc != null) {
-                    latText = "%.6f".format(Locale.US, loc.latitude); lngText = "%.6f".format(Locale.US, loc.longitude)
-                } else err = "Could not get your location. Try again, ideally outdoors."
-            })
+                latText = "%.6f".format(Locale.US, last!!.latitude); lngText = "%.6f".format(Locale.US, last.longitude)
+            } else {
+                val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                var done = false
+                lateinit var listener: android.location.LocationListener
+                val timeout = Runnable {
+                    if (!done) {
+                        done = true; busy = false
+                        try { lm.removeUpdates(listener) } catch (e: Exception) { }
+                        err = "Could not get your location. Try again, ideally outdoors."
+                    }
+                }
+                listener = object : android.location.LocationListener {
+                    override fun onLocationChanged(loc: android.location.Location) {
+                        if (done) return
+                        done = true; busy = false
+                        handler.removeCallbacks(timeout)
+                        try { lm.removeUpdates(this) } catch (e: Exception) { }
+                        latText = "%.6f".format(Locale.US, loc.latitude); lngText = "%.6f".format(Locale.US, loc.longitude)
+                    }
+                    override fun onProviderEnabled(p: String) {}
+                    override fun onProviderDisabled(p: String) {}
+                    @Suppress("OVERRIDE_DEPRECATION")
+                    override fun onStatusChanged(p: String?, status: Int, extras: android.os.Bundle?) {}
+                }
+                @Suppress("DEPRECATION")
+                lm.requestSingleUpdate(provider, listener, android.os.Looper.getMainLooper())
+                handler.postDelayed(timeout, 20000)
+            }
         } catch (e: SecurityException) {
             busy = false; err = "Location permission is needed."
         }

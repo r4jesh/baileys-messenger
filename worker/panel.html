@@ -200,7 +200,7 @@ button,input,textarea{font:inherit;color:inherit}
 const $ = (id) => document.getElementById(id);
 let key = localStorage.getItem('key') || '';
 let sel = Number(localStorage.getItem('sel')) || 0;
-let openNum = null, convs = [], attach = null, replyTo = null, editing = null; let openAv = '';
+let openName = '', openNum = null, convs = [], attach = null, replyTo = null, editing = null; let openAv = '';
 let accounts = [], timer, sigA = '', sigM = '', shownSel = 0, lastErr = '', tt;
 const qrs = {};
 const COLORS = ['#0F7B63', '#3B6FB6', '#8A5FB5', '#B5683B', '#4F8A3B', '#B5456B'];
@@ -275,7 +275,7 @@ function renderHead() {
   $('head').replaceChildren(
     ...(openNum ? [iconBtn('back', 'Back to chats', () => openChat(null))] : []),
     ...(openNum ? [avatarEl('hav', openNum, openAv)] : []),
-    h('h2', { textContent: openNum ? '+' + openNum : a.name }),
+    h('h2', { textContent: openNum ? (openName || (openNum.startsWith('g:') ? 'Group' : '+' + openNum)) : a.name }),
     ...(openNum ? [h('small', { id: 'pres', className: 'pres' })] : []),
     h('span', { className: 'pill ' + a.state }, h('i'), STATE[a.state] || a.state),
     h('span', { className: 'sp' }),
@@ -369,6 +369,17 @@ function mediaEl(m) {
   return b;
 }
 
+function specialText(m) {
+  let d = {}; try { d = JSON.parse(m.body); } catch (e) {}
+  if (m.media_type === 'location') return 'Location: ' + (d.name ? d.name + ' ' : '') + '(' + Number(d.lat).toFixed(5) + ', ' + Number(d.lng).toFixed(5) + ')';
+  if (m.media_type === 'contact') {
+    const t = /TEL[^:]*:([+\d\s-]+)/.exec(d.vcard || '');
+    return 'Contact: ' + (d.name || '') + (t ? ' ' + t[1].trim() : '');
+  }
+  if (m.media_type === 'poll') return 'Poll: ' + (d.q || '') + '\n' + (d.options || []).map((o) => '- ' + o).join('\n');
+  return null;
+}
+
 function bubble(m) {
   const out = m.direction === 'out';
   const foot = h('div', { className: 'foot' }, (m.edited && !m.deleted ? 'Edited  ' : '') + fmt(m.created_at));
@@ -377,11 +388,14 @@ function bubble(m) {
     else foot.append(ic(m.status === 'sent' ? 'check' : 'clock', 14));
   }
   const kids = [];
+  if (!out && m.sender) kids.push(h('div', { className: 'pres', textContent: m.sender_name || '+' + m.sender }));
   if (m.reply_text && !m.deleted) kids.push(h('div', { className: 'quote', textContent: m.reply_text }));
   if (m.deleted) kids.push(h('div', { className: 'gone', textContent: out ? 'You deleted this message' : 'This message was deleted' }));
   else {
     if (m.media_key) kids.push(mediaEl(m));
-    if (m.body) kids.push(h('div', { className: 'txt', textContent: m.body }));
+    const sp = specialText(m);
+    if (sp) kids.push(h('div', { className: 'txt', textContent: sp }));
+    else if (m.body) kids.push(h('div', { className: 'txt', textContent: m.body }));
   }
   const rx = [m.reaction, m.my_reaction].filter((x, i, a) => x && a.indexOf(x) === i);
   if (rx.length) kids.push(h('div', {}, h('span', { className: 'rx', textContent: rx.join(' ') })));
@@ -431,11 +445,11 @@ function renderConvs() {
       h('p', { textContent: 'Enter a number below and send the first message.' })));
     return;
   }
-  const prev = (c) => (c.direction === 'out' ? 'You: ' : '') + (c.body || ({ image: 'Photo', video: 'Video', audio: 'Audio' }[c.media_type] || (c.media_type ? 'File' : '')));
+  const prev = (c) => (c.direction === 'out' ? 'You: ' : '') + (({ location: 'Location', contact: 'Contact', poll: 'Poll' }[c.media_type]) || c.body || ({ image: 'Photo', video: 'Video', audio: 'Audio' }[c.media_type] || (c.media_type ? 'File' : '')));
   t.replaceChildren(h('div', { className: 'convs' }, ...convs.map((c) =>
-    h('button', { type: 'button', className: 'conv', onclick: () => openChat(c.number) },
+    h('button', { type: 'button', className: 'conv', onclick: () => openChat(c.number, c.name) },
       avatarEl('cav', c.number, c.avatar),
-      h('span', { className: 'cm' }, h('b', { textContent: '+' + c.number }), h('small', { textContent: prev(c) })),
+      h('span', { className: 'cm' }, h('b', { textContent: c.name || (c.number.startsWith('g:') ? 'Group' : '+' + c.number) }), h('small', { textContent: prev(c) })),
       h('span', { className: 'ct' }, h('span', { textContent: fmt(c.ts) }), c.unread ? h('span', { className: 'badge', textContent: String(c.unread) }) : '')))));
 }
 
@@ -445,9 +459,9 @@ async function delChat() {
   catch (e) { toast(e.message, true); }
 }
 
-function openChat(n) {
+function openChat(n, nm) {
   replyTo = null; editing = null; renderChip();
-  openNum = n; openAv = ''; sigM = ''; shownSel = 0;
+  openName = nm || ''; openNum = n; openAv = ''; sigM = ''; shownSel = 0;
   if (n) { $('num').value = n; localStorage.setItem('num', n); }
   renderHead(); refresh();
 }

@@ -7,6 +7,7 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
 import fs from 'node:fs'
+import { spawn } from 'node:child_process'
 
 // Baileys can throw async errors (e.g. 428 "Connection Closed") while a socket is reconnecting.
 // Log them instead of crashing the whole relay.
@@ -28,7 +29,10 @@ const AUTH_ROOT = process.env.AUTH_DIR || 'auth'
 const authDir = (id) => `${AUTH_ROOT}/${id}`
 
 const toJid = (num) => {
-  let n = String(num).replace(/\D/g, '')
+  const raw = String(num)
+  if (raw.startsWith('g:')) return `${raw.slice(2)}@g.us`      // group chat
+  if (raw === 'status') return 'status@broadcast'             // status feed
+  let n = raw.replace(/\D/g, '')
   if (n.length === 10) n = DEFAULT_CC + n
   return `${n}@s.whatsapp.net`
 }
@@ -79,6 +83,58 @@ async function downloadFromWorker(key) {
   return Buffer.from(await r.arrayBuffer())
 }
 
+
+const lidToPn = new Map()          // "1234@lid" -> "9198...": WhatsApp sometimes uses an internal id instead of the number
+const groupNames = new Map()       // "account:groupId" -> { name, at }
+
+async function pnOf(sock, jid) {
+  if (!jid) return ''
+  if (!jid.endsWith('@lid')) return jid.split('@')[0].split(':')[0]
+  if (lidToPn.has(jid)) return lidToPn.get(jid)
+  try {
+    const pn = await sock.signalRepository?.lidMapping?.getPNForLID?.(jid)
+    if (pn) { const n = pn.split('@')[0].split(':')[0]; lidToPn.set(jid, n); return n }
+  } catch { /* not available in this Baileys version */ }
+  return jid.split('@')[0].split(':')[0]
+}
+
+async function groupName(id, sock, groupJid) {
+  const k = id + ':' + groupJid
+  const c = groupNames.get(k)
+  if (c && Date.now() - c.at < 6 * 3600 * 1000) return c.name
+  try {
+    const md = await sock.groupMetadata(groupJid)
+    groupNames.set(k, { name: md.subject || '', at: Date.now() })
+    return md.subject || ''
+  } catch { return c?.name || '' }
+}
+
+// WhatsApp plays voice notes only as OGG/Opus. The app records that directly on Android 10+; for anything else
+// we convert with ffmpeg if it is installed (Termux: pkg install ffmpeg). Without ffmpeg the original is sent.
+function toOpus(buf) {
+  return new Promise((resolve) => {
+    let done = false
+    const fin = (v) => { if (!done) { done = true; resolve(v) } }
+    try {
+      const p = spawn('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-vn', '-c:a', 'libopus', '-b:a', '32k', '-ar', '16000', '-ac', '1', '-f', 'ogg', 'pipe:1'])
+      const out = []
+      p.stdout.on('data', (d) => out.push(d))
+      p.on('error', () => fin(null))
+      p.stdin.on('error', () => {})
+      p.on('close', (code) => fin(code === 0 && out.length ? Buffer.concat(out) : null))
+      p.stdin.end(buf)
+      setTimeout(() => { try { p.kill() } catch {} ; fin(null) }, 30000)
+    } catch { fin(null) }
+  })
+}
+const isOpus = (mime) => /ogg|opus/i.test(mime || '')
+
+async function syncGroups(id, sock) {
+  const all = await sock.groupFetchAllParticipating()
+  const groups = Object.values(all || {}).map((g) => ({ id: g.id, name: g.subject || '' }))
+  if (groups.length) await relay('/api/relay/groups', { account: Number(id), groups })
+}
+
 async function startSession(id, name) {
   let s = sessions.get(id)
   if (!s) {
@@ -100,7 +156,12 @@ async function startSession(id, name) {
   sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
     if (s.sock !== sock) return // old socket
     if (qr) { s.status = 'qr'; s.qr = qr }
-    if (connection === 'open') { s.status = 'online'; s.qr = null; console.log(`[${id}] connected`) }
+    if (connection === 'open') {
+      s.status = 'online'; s.qr = null; console.log(`[${id}] connected`)
+      syncGroups(id, sock).catch(() => {})
+      s.groupTimer && clearInterval(s.groupTimer)
+      s.groupTimer = setInterval(() => syncGroups(id, sock).catch(() => {}), 30 * 60 * 1000)
+    }
     if (connection === 'close') {
       s.status = 'offline'
       if (s.stopped) return
@@ -125,12 +186,13 @@ async function startSession(id, name) {
   })
 
   // online / typing of people we are watching
-  sock.ev.on('presence.update', ({ id: jid, presences }) => {
+  sock.ev.on('presence.update', async ({ id: jid, presences }) => {
     if (!jid || jid.endsWith('@g.us')) return
     const p = presences?.[jid] || Object.values(presences || {})[0]
     if (!p?.lastKnownPresence) return
-    const number = jid.split('@')[0].split(':')[0]
-    relay('/api/relay/presence', { account: Number(id), number, state: p.lastKnownPresence }).catch(() => {})
+    const number = await pnOf(sock, jid)
+    console.log(`[${id}] presence ${number}: ${p.lastKnownPresence}`)
+    relay('/api/relay/presence', { account: Number(id), number, state: p.lastKnownPresence, last_seen: p.lastSeen || undefined }).catch(() => {})
   })
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
@@ -151,9 +213,11 @@ async function startSession(id, name) {
       }
       if (m.key.fromMe) continue
       const jid = m.key.remoteJid
-      if (jid.endsWith('@g.us')) continue
+      const isStatus = jid === 'status@broadcast'
+      const isGroup = jid.endsWith('@g.us')
       // Baileys 7 may give an internal LID; use the real phone-number JID when WhatsApp provides it
       const from = jid.endsWith('@lid') ? (m.key.remoteJidAlt || jid) : jid
+      if (m.key.remoteJidAlt && jid.endsWith('@lid')) lidToPn.set(jid, m.key.remoteJidAlt.split('@')[0].split(':')[0])
       const msg = unwrap(m.message)
       const text =
         msg.conversation ||
@@ -163,10 +227,17 @@ async function startSession(id, name) {
         msg.documentMessage?.caption ||
         ''
       const kindKey = Object.keys(MEDIA_KINDS).find((k) => msg[k])
-      const number = from.split('@')[0]
+      const number = isStatus ? 'status' : isGroup ? 'g:' + jid.split('@')[0] : from.split('@')[0]
+      const partJid = m.key.participantAlt || m.key.participant
 
       ;(async () => {
         const payload = { account: Number(id), number, body: text, wa_id: m.key.id }
+        if (isStatus || isGroup) payload.sender = await pnOf(sock, partJid)
+        if (m.pushName) payload.sender_name = m.pushName
+        if (isGroup) payload.chat_name = await groupName(id, sock, jid)
+        else if (!isStatus && m.pushName) payload.chat_name = m.pushName
+        if (isStatus && !kindKey && text) payload.media_name = msg.extendedTextMessage?.backgroundArgb != null
+          ? '#' + (msg.extendedTextMessage.backgroundArgb >>> 0).toString(16).padStart(8, '0').slice(2) : '#075E54'
         const ctx = msg.extendedTextMessage?.contextInfo || msg[kindKey]?.contextInfo
         if (ctx?.stanzaId) {
           const q = ctx.quotedMessage || {}
@@ -175,6 +246,18 @@ async function startSession(id, name) {
             (q.imageMessage ? 'Photo' : q.videoMessage ? 'Video' : q.audioMessage ? 'Audio' : q.documentMessage ? 'File' : '')
         }
         if (msg.audioMessage?.ptt) payload.ptt = true
+        const lm = msg.locationMessage, cm = msg.contactMessage || msg.contactsArrayMessage?.contacts?.[0]
+        const pc = msg.pollCreationMessage || msg.pollCreationMessageV2 || msg.pollCreationMessageV3
+        if (lm) {
+          payload.media_type = 'location'
+          payload.body = JSON.stringify({ lat: lm.degreesLatitude, lng: lm.degreesLongitude, name: lm.name || lm.address || '' })
+        } else if (cm) {
+          payload.media_type = 'contact'
+          payload.body = JSON.stringify({ name: cm.displayName || '', vcard: cm.vcard || '' })
+        } else if (pc) {
+          payload.media_type = 'poll'
+          payload.body = JSON.stringify({ q: pc.name || '', options: (pc.options || []).map((o) => o.optionName), multi: pc.selectableOptionsCount !== 1 })
+        }
         if (kindKey) {
           const info = msg[kindKey]
           payload.media_type = MEDIA_KINDS[kindKey]
@@ -191,7 +274,7 @@ async function startSession(id, name) {
           }
         }
         if (!payload.body && !payload.media_key) return
-        console.log(`[${id}] ${from}: ${payload.body || '[' + (payload.media_type || 'media') + ']'}`)
+        console.log(`[${id}] ${isStatus ? 'status' : isGroup ? 'group ' + (payload.chat_name || '') : from}: ${payload.body || '[' + (payload.media_type || 'media') + ']'}`)
         await relay('/api/relay/incoming', payload)
       })().catch((e) => console.log(`[${id}] incoming error:`, e.message))
     }
@@ -226,10 +309,76 @@ async function stopSession(id) {
   const s = sessions.get(id)
   if (!s) return
   s.stopped = true
+  if (s.groupTimer) clearInterval(s.groupTimer)
   try { await s.sock?.logout() } catch {} // unlinks the device from the phone
   fs.rmSync(authDir(id), { recursive: true, force: true })
   sessions.delete(id)
   console.log(`[${id}] removed`)
+}
+
+async function doCommand(c) {
+  const s = sessions.get(String(c.account_id))
+  if (!s || s.status !== 'online') throw new Error('account offline')
+  const sock = s.sock, p = c.payload || {}
+  const meNum = (sock.user?.id || '').split(':')[0].split('@')[0]
+  const meJid = `${meNum}@s.whatsapp.net`
+  const gjid = (g) => { const j = toJid(g); if (!j.endsWith('@g.us')) throw new Error('not a group'); return j }
+  const nums = (arr) => (Array.isArray(arr) ? arr : []).map((n) => String(n).replace(/\D/g, '')).filter((n) => n.length >= 10).map(toJid)
+  const partUpdate = async (action) => {
+    const list = nums(p.numbers)
+    if (!list.length) throw new Error('no valid phone numbers')
+    const res = await sock.groupParticipantsUpdate(gjid(p.group), list, action)
+    const failed = res.filter((r) => String(r.status) !== '200').map((r) => String(r.jid || '').split('@')[0])
+    if (failed.length === res.length) throw new Error(action === 'add' ? 'Could not add: not on WhatsApp, or their privacy settings do not allow it' : 'WhatsApp refused (are you an admin?)')
+    return { ok: res.length - failed.length, failed }
+  }
+  switch (c.kind) {
+    case 'group_create': {
+      const name = String(p.name || '').trim().slice(0, 100)
+      if (!name) throw new Error('group name required')
+      const g = await sock.groupCreate(name, nums(p.numbers))
+      syncGroups(String(c.account_id), sock).catch(() => {})
+      return { id: 'g:' + String(g.id).split('@')[0], name: g.subject || name }
+    }
+    case 'group_info': {
+      const md = await sock.groupMetadata(gjid(p.group))
+      const participants = []
+      for (const pt of md.participants || []) participants.push({ number: await pnOf(sock, pt.phoneNumber || pt.id), admin: !!pt.admin })
+      return { name: md.subject || '', desc: md.desc || '', participants, me: meNum, me_admin: participants.some((x) => x.number === meNum && x.admin) }
+    }
+    case 'group_add': return partUpdate('add')
+    case 'group_remove': return partUpdate('remove')
+    case 'group_promote': return partUpdate('promote')
+    case 'group_demote': return partUpdate('demote')
+    case 'group_rename': {
+      const name = String(p.name || '').trim().slice(0, 100)
+      if (!name) throw new Error('name required')
+      await sock.groupUpdateSubject(gjid(p.group), name)
+      syncGroups(String(c.account_id), sock).catch(() => {})
+      return {}
+    }
+    case 'group_leave': await sock.groupLeave(gjid(p.group)); syncGroups(String(c.account_id), sock).catch(() => {}); return {}
+    case 'group_invite': return { link: 'https://chat.whatsapp.com/' + (await sock.groupInviteCode(gjid(p.group))) }
+    case 'block': await sock.updateBlockStatus(toJid(p.number), 'block'); return {}
+    case 'unblock': await sock.updateBlockStatus(toJid(p.number), 'unblock'); return {}
+    case 'profile_get': {
+      let about = ''
+      try {
+        const st = await sock.fetchStatus(meJid)
+        about = (Array.isArray(st) ? st[0]?.status?.status || st[0]?.status : st?.status?.status || st?.status) || ''
+        if (typeof about !== 'string') about = ''
+      } catch { /* about text not available */ }
+      return { number: meNum, name: sock.user?.name || '', about }
+    }
+    case 'profile_name': await sock.updateProfileName(String(p.name || '').trim().slice(0, 25)); return {}
+    case 'profile_status': await sock.updateProfileStatus(String(p.text || '').slice(0, 139)); return {}
+    case 'profile_picture': {
+      if (!p.media_key) throw new Error('no picture')
+      await sock.updateProfilePicture(meJid, await downloadFromWorker(p.media_key))
+      return {}
+    }
+    default: throw new Error('unknown command')
+  }
 }
 
 async function doAction(a) {
@@ -238,6 +387,7 @@ async function doAction(a) {
   if (!a.wa_id) throw new Error('message has no WhatsApp id (too old)')
   const jid = toJid(a.number)
   const key = { remoteJid: jid, fromMe: a.direction === 'out', id: a.wa_id }
+  if (jid.endsWith('@g.us') && a.direction === 'in' && a.sender) key.participant = a.sender + '@s.whatsapp.net'
   if (a.kind === 'react') return s.sock.sendMessage(jid, { react: { text: a.text || '', key } })
   if (a.kind === 'edit') return s.sock.sendMessage(jid, { text: a.text, edit: key })
   if (a.kind === 'revoke') return s.sock.sendMessage(jid, { delete: key })
@@ -247,25 +397,59 @@ async function doAction(a) {
 async function send(id, job) {
   const s = sessions.get(String(id))
   if (!s || s.status !== 'online') throw new Error('account offline')
-  const jid = toJid(job.number)
-  const [r] = await s.sock.onWhatsApp(jid)
-  if (!r?.exists) throw new Error('Number is not on WhatsApp')
+
+  // ----- status post -----
+  if (job.number === 'status') {
+    const me = (s.sock.user?.id || '').split(':')[0].split('@')[0]
+    const list = [...new Set([...(job.recipients || []), me].filter(Boolean))].map((n) => `${n}@s.whatsapp.net`)
+    if (!job.media_key) {
+      return s.sock.sendMessage('status@broadcast', { text: job.body },
+        { backgroundColor: /^#[0-9a-f]{6}$/i.test(job.media_name || '') ? job.media_name : '#075E54', font: 1, statusJidList: list })
+    }
+    const sb = await downloadFromWorker(job.media_key)
+    const sc = job.media_type === 'video' ? { video: sb, caption: job.body || undefined } : { image: sb, caption: job.body || undefined }
+    return s.sock.sendMessage('status@broadcast', sc, { statusJidList: list })
+  }
+
+  const isGroup = job.number.startsWith('g:')
+  let target = toJid(job.number)
+  if (!isGroup) {
+    const [r] = await s.sock.onWhatsApp(target)
+    if (!r?.exists) throw new Error('Number is not on WhatsApp')
+    target = r.jid
+  }
   const opts = {}
   if (job.reply_wa_id) {
-    opts.quoted = { key: { remoteJid: r.jid, fromMe: job.reply_dir === 'out', id: job.reply_wa_id }, message: { conversation: job.reply_text || '' } }
+    const qkey = { remoteJid: target, fromMe: job.reply_dir === 'out', id: job.reply_wa_id }
+    if (isGroup && job.reply_dir === 'in' && job.reply_sender) qkey.participant = job.reply_sender + '@s.whatsapp.net'
+    opts.quoted = { key: qkey, message: { conversation: job.reply_text || '' } }
   }
-  if (!job.media_key) return s.sock.sendMessage(r.jid, { text: job.body }, opts)
+  if (job.media_type === 'location' || job.media_type === 'contact' || job.media_type === 'poll') {
+    const d = JSON.parse(job.body)
+    if (job.media_type === 'location') return s.sock.sendMessage(target, { location: { degreesLatitude: d.lat, degreesLongitude: d.lng, name: d.name || undefined } }, opts)
+    if (job.media_type === 'contact') return s.sock.sendMessage(target, { contacts: { displayName: d.name, contacts: [{ displayName: d.name, vcard: d.vcard }] } }, opts)
+    return s.sock.sendMessage(target, { poll: { name: d.q, values: d.options, selectableCount: d.multi ? d.options.length : 1 } }, opts)
+  }
+  if (!job.media_key) return s.sock.sendMessage(target, { text: job.body }, opts)
 
-  const buf = await downloadFromWorker(job.media_key)
+  let buf = await downloadFromWorker(job.media_key)
   if (buf.length > MAX_MEDIA) throw new Error('file too large')
   const caption = job.body || undefined
-  const mimetype = job.media_mime || 'application/octet-stream'
+  let mimetype = job.media_mime || 'application/octet-stream'
   let content
   if (job.media_type === 'image') content = { image: buf, caption, mimetype }
   else if (job.media_type === 'video') content = { video: buf, caption, mimetype }
-  else if (job.media_type === 'audio') content = job.ptt ? { audio: buf, mimetype, ptt: true } : { audio: buf, mimetype }
-  else content = { document: buf, caption, mimetype, fileName: job.media_name || 'file' }
-  return s.sock.sendMessage(r.jid, content, opts)
+  else if (job.media_type === 'audio') {
+    if (job.ptt) {
+      if (!isOpus(mimetype)) {
+        const conv = await toOpus(buf)
+        if (conv) { buf = conv; mimetype = 'audio/ogg; codecs=opus' }
+        else console.log(`[${id}] voice note is not OGG/Opus and ffmpeg is missing: WhatsApp may not play it (Termux: pkg install ffmpeg)`)
+      } else mimetype = 'audio/ogg; codecs=opus'
+      content = { audio: buf, mimetype, ptt: true }
+    } else content = { audio: buf, mimetype }
+  } else content = { document: buf, caption, mimetype, fileName: job.media_name || 'file' }
+  return s.sock.sendMessage(target, content, opts)
 }
 
 while (true) {
@@ -273,7 +457,7 @@ while (true) {
     const states = {}
     for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null }
 
-    const { accounts, jobs, watch, actions } = await relay('/api/relay/sync', { states })
+    const { accounts, jobs, watch, actions, commands } = await relay('/api/relay/sync', { states })
     const wanted = new Set(accounts.map((a) => String(a.id)))
 
     for (const a of accounts) {
@@ -301,6 +485,13 @@ while (true) {
         try { await doAction(a); await relay('/api/relay/action-done', { id: a.id, ok: true }) }
         catch (e) { await relay('/api/relay/action-done', { id: a.id, ok: false, error: e.message }).catch(() => {}) }
         await sleep(700)
+      }
+    })().catch(() => {})
+
+    ;(async () => {
+      for (const c of commands || []) {
+        try { const result = await doCommand(c); await relay('/api/relay/command-done', { id: c.id, ok: true, result }) }
+        catch (e) { console.log(`[${c.account_id}] command ${c.kind} failed:`, e.message); await relay('/api/relay/command-done', { id: c.id, ok: false, error: e.message }).catch(() => {}) }
       }
     })().catch(() => {})
 

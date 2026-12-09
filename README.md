@@ -107,3 +107,40 @@ Do not change or remove ENC_KEY afterwards: with a missing or wrong key the app 
 
 ## Update v8: real icons instead of emoji
 Microphone/stop, paperclip, reply, edit, delete, delete-for-everyone, restart, log out and QR now use Material icons. The six reaction emojis stay emojis (they are the reaction itself). This adds the material-icons-extended library, so the APK grows a few MB; no migration or worker change is needed, just build and install the new APK.
+
+## Update v9: in-app players, voice notes that WhatsApp can play, Status, Groups, online / last seen
+1. D1 console: run worker/migration-006-groups-status.sql ONCE (adds columns and a chat_meta table, deletes nothing). Migrations 002-005 must already be done.
+2. Deploy the new worker.bundle.js. Restart the relay with the new index.js.
+3. Build and install the new APK.
+
+What is new
+- Tap a photo: full-screen viewer with pinch zoom (double tap resets). Tap a video: plays inside the app. Audio and voice messages have a play/pause bar with a seek slider.
+- Voice notes: the app now records OGG/Opus (what WhatsApp plays) on Android 10+. For anything else the relay converts with ffmpeg if it is installed (Termux: pkg install ffmpeg; Windows: install ffmpeg and add it to PATH). Without ffmpeg a non-Opus voice note is sent as is and may not play on WhatsApp; the relay prints a warning.
+- Status tab (next to Chats): see your contacts' statuses (kept 24 hours), view them like stories (tap right = next, left = back), post a text status with a colour or a photo/video. Your status is shown to people you have chatted with.
+- Groups: group messages appear as chats with the group name and the sender's name on each message. Start a new chat > pick a group. Send, reply, react, edit and delete work in groups. Not included yet: creating groups, adding or removing members.
+- Names: chats show the contact's WhatsApp name when known.
+- Online: under the name you see "online", "typing...", or "last seen ...". It only works if the other person has not hidden last seen / online in their WhatsApp privacy settings. The relay window prints a line "presence <number>: available" whenever it receives one, which helps to check it.
+
+## Update v10: create groups, manage members, location, contact, poll, block, profile
+1. D1 console: run worker/migration-007-commands.sql ONCE (adds a `commands` table, deletes nothing). Migrations 002-006 must already be done.
+2. Deploy the new worker.bundle.js, replace the relay's index.js and restart the relay.
+3. Build and install the new APK. The app now also asks for location permission, only when you tap "Use my current location".
+
+What is new in the app
+- Attach (paperclip) now opens a menu: Photo/video/file, Location, Contact, Poll.
+  Location: current position (needs location switched on) or type the coordinates. Tapping a received location opens Maps.
+  Contact: name + number is sent as a contact card; a received card has a "Message" button.
+  Poll: question + 2-12 options, one or several answers. Received polls are shown, but vote counts are not shown in the app.
+- Groups: New chat > New group (name + phone numbers). Inside a group, the top-right menu > Group info: members, make/remove admin, remove, add a member, rename, copy invite link, leave.
+  WhatsApp only lets admins change members. People whose privacy settings block group invites cannot be added.
+- Block: inside a chat, top-right menu > Block contact / Unblock contact.
+- Profile: Account manager (tap the account name) > the three dots of an account > Profile: change name, about text and profile picture.
+- These actions are carried out by the relay, so it must be running and the account online; otherwise the app says "The account is offline" after about 90 seconds.
+Not in the web panel: it only shows these messages as text.
+
+## Update v11: the app looks and behaves like WhatsApp
+- Chat list: bigger round pictures, name in bold, last message in grey with the delivery ticks, time on the right (green with a green number badge when there are unread messages), "Yesterday" / date for older chats, no divider lines, a green chat button at the bottom right.
+- Top bar: account name (tap to switch / manage accounts), a search icon that filters your chats, and a three-dot menu (Accounts, Connection settings). Tabs Chats / Status with a white underline.
+- Chat screen: day labels ("Today", "Yesterday", "5 December 2026"), tighter bubbles with the small WhatsApp "tail", the time and ticks at the end of the last line of the text, a rounded message box with the paperclip inside it, and a round green mic / send button.
+- Worker: the chat list now also carries the status of the last message (for the ticks). Deploy the new worker.bundle.js; no new migration, then build the APK.
+Not copied: voice and video calls, the emoji keyboard, wallpaper pictures, the Communities tab (WhatsApp Web protocol cannot do calls).

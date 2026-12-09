@@ -66,9 +66,17 @@ async function decRows(env, rows) {
 const json = (o, s = 200) =>
   new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json' } })
 const LIVE_MS = 30000
+const SPECIAL = { location: 'Location', contact: 'Contact', poll: 'Poll' }   // messages whose body is JSON, not text
+const COMMANDS = ['group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture']
 const DEFAULT_CC = '91'
 // digits only; a bare 10-digit number gets the default country code so one person is always one chat
-const norm = (s) => { const n = String(s || '').replace(/\D/g, ''); return n.length === 10 ? DEFAULT_CC + n : n }
+const norm = (s) => {
+  s = String(s || '').trim()
+  if (s.startsWith('g:')) return 'g:' + s.slice(2).replace(/[^0-9-]/g, '')   // group chat
+  if (s === 'status') return 'status'                                         // status feed
+  const n = s.replace(/\D/g, '')
+  return n.length === 10 ? DEFAULT_CC + n : n
+}
 const MAX_MEDIA = 25 * 1024 * 1024 // KV value limit
 const MEDIA_TTL = 60 * 60 * 24 * 30 // files expire after 30 days
 
@@ -155,6 +163,7 @@ export default {
             db.prepare('DELETE FROM messages WHERE account_id = ?').bind(id),
             db.prepare('DELETE FROM avatars WHERE account_id = ?').bind(id),
             db.prepare('DELETE FROM actions WHERE account_id = ?').bind(id),
+            db.prepare('DELETE FROM commands WHERE account_id = ?').bind(id),
             db.prepare('DELETE FROM presence WHERE account_id = ?').bind(id),
             db.prepare('DELETE FROM presence_watch WHERE account_id = ?').bind(id),
             db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
@@ -177,7 +186,7 @@ export default {
       if (req.method === 'GET' && p === '/api/messages') {
         const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200)
         const acc = Number(url.searchParams.get('account')) || 0
-        const sql = 'SELECT id, account_id, direction, number, body, status, error, created_at, media_key, media_type, media_name, media_mime, reply_text, reaction, my_reaction, edited, deleted, ptt FROM messages'
+        const sql = 'SELECT id, account_id, direction, number, body, status, error, created_at, media_key, media_type, media_name, media_mime, reply_text, reaction, my_reaction, edited, deleted, ptt, sender, sender_name FROM messages'
         const { results } = acc
           ? await db.prepare(sql + ' WHERE account_id = ? ORDER BY id DESC LIMIT ?').bind(acc, limit).all()
           : await db.prepare(sql + ' ORDER BY id DESC LIMIT ?').bind(limit).all()
@@ -192,9 +201,11 @@ export default {
           `SELECT m.number, m.body, m.direction, m.media_type, m.created_at AS ts,
                   (SELECT COUNT(*) FROM messages u WHERE u.account_id = m.account_id AND u.number = m.number
                      AND u.direction = 'in' AND u.read_at IS NULL) AS unread,
-                  (SELECT a.media_key FROM avatars a WHERE a.account_id = m.account_id AND a.number = m.number) AS avatar
+                  (SELECT a.media_key FROM avatars a WHERE a.account_id = m.account_id AND a.number = m.number) AS avatar,
+                  (SELECT c.name FROM chat_meta c WHERE c.account_id = m.account_id AND c.number = m.number) AS name,
+                  m.sender, m.sender_name, m.status
            FROM messages m
-           WHERE m.account_id = ? AND m.id IN (SELECT MAX(id) FROM messages WHERE account_id = ? GROUP BY number)
+           WHERE m.account_id = ? AND m.id IN (SELECT MAX(id) FROM messages WHERE account_id = ? AND number != 'status' GROUP BY number)
            ORDER BY m.id DESC`
         ).bind(acc, acc).all()
         return json({ conversations: await decRows(env, results) })
@@ -206,10 +217,11 @@ export default {
         const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 300)
         if (!acc || !num) return json({ error: 'account and number required' }, 400)
         const { results } = await db.prepare(
-          'SELECT id, account_id, direction, number, body, status, error, created_at, media_key, media_type, media_name, media_mime, reply_text, reaction, my_reaction, edited, deleted, ptt FROM messages WHERE account_id = ? AND number = ? ORDER BY id DESC LIMIT ?'
+          'SELECT id, account_id, direction, number, body, status, error, created_at, media_key, media_type, media_name, media_mime, reply_text, reaction, my_reaction, edited, deleted, ptt, sender, sender_name FROM messages WHERE account_id = ? AND number = ? ORDER BY id DESC LIMIT ?'
         ).bind(acc, num, limit).all()
         const av = await db.prepare('SELECT media_key FROM avatars WHERE account_id = ? AND number = ?').bind(acc, num).first()
-        return json({ messages: await decRows(env, results), avatar: av?.media_key || null })
+        const nm = await db.prepare('SELECT name FROM chat_meta WHERE account_id = ? AND number = ?').bind(acc, num).first()
+        return json({ messages: await decRows(env, results), avatar: av?.media_key || null, name: nm?.name || null })
       }
 
       if (req.method === 'POST' && p === '/api/thread/read') {
@@ -322,22 +334,139 @@ export default {
         const num = norm(url.searchParams.get('number'))
         if (!acc || !num) return json({ error: 'account and number required' }, 400)
         await db.prepare('INSERT OR REPLACE INTO presence_watch (account_id, number, until) VALUES (?, ?, ?)').bind(acc, num, now + 90000).run()
-        const r = await db.prepare('SELECT state, updated_at FROM presence WHERE account_id = ? AND number = ?').bind(acc, num).first()
+        const r = await db.prepare('SELECT state, updated_at, last_seen FROM presence WHERE account_id = ? AND number = ?').bind(acc, num).first()
         let state = 'unknown'
         if (r) {
           const age = now - r.updated_at
           if (r.state === 'composing' || r.state === 'recording') state = age < 12000 ? r.state : 'available'
-          else if (r.state === 'available') state = 'available'
+          else if (r.state === 'available' || r.state === 'paused') state = 'available'
           else if (r.state === 'unavailable') state = 'offline'
         }
-        return json({ state })
+        return json({ state, last_seen: r?.last_seen || null })
+      }
+
+      // ---------- groups and statuses (app side) ----------
+      if (req.method === 'GET' && p === '/api/groups') {
+        const acc = Number(url.searchParams.get('account')) || 0
+        const { results } = await db.prepare("SELECT number, name FROM chat_meta WHERE account_id = ? AND number LIKE 'g:%' ORDER BY name").bind(acc).all()
+        return json({ groups: results })
+      }
+
+      // statuses live for 24 hours: older ones are removed whenever the list is read
+      if (req.method === 'GET' && p === '/api/statuses') {
+        const acc = Number(url.searchParams.get('account')) || 0
+        if (!acc) return json({ error: 'account required' }, 400)
+        const { results: old } = await db.prepare("SELECT id, media_key FROM messages WHERE account_id = ? AND number = 'status' AND created_at < ? LIMIT 50")
+          .bind(acc, now - 24 * 3600 * 1000).all()
+        for (const o of old) if (o.media_key) await env.MEDIA.delete(o.media_key).catch(() => {})
+        if (old.length) await db.prepare(`DELETE FROM messages WHERE id IN (${old.map(() => '?').join(',')})`).bind(...old.map((o) => o.id)).run()
+        const { results } = await db.prepare(
+          `SELECT m.id, m.direction, m.sender, m.sender_name, m.body, m.media_key, m.media_type, m.media_mime, m.media_name, m.status, m.error, m.created_at,
+                  (SELECT c.name FROM chat_meta c WHERE c.account_id = m.account_id AND c.number = m.sender) AS name,
+                  (SELECT a.media_key FROM avatars a WHERE a.account_id = m.account_id AND a.number = m.sender) AS avatar
+           FROM messages m WHERE m.account_id = ? AND m.number = 'status' ORDER BY m.id`
+        ).bind(acc).all()
+        return json({ statuses: await decRows(env, results) })
+      }
+
+      // post a status: text (media_name holds the background colour) or a photo/video
+      if (req.method === 'POST' && p === '/api/status/post') {
+        const acc = await db.prepare('SELECT id FROM accounts WHERE id = ?').bind(Number(body.account)).first()
+        if (!acc) return json({ error: 'unknown account' }, 400)
+        const text = typeof body.text === 'string' ? body.text.slice(0, 700) : ''
+        const mkey = body.media_key ? String(body.media_key) : null
+        if (!mkey && !text.trim()) return json({ error: 'empty status' }, 400)
+        let mtype = null, mname = null
+        if (mkey) {
+          if (!/^[0-9a-f-]{36}$/.test(mkey)) return json({ error: 'invalid media key' }, 400)
+          const { value } = await env.MEDIA.getWithMetadata(mkey, 'arrayBuffer')
+          if (!value) return json({ error: 'media expired or not found' }, 400)
+          mtype = body.media_type === 'video' ? 'video' : 'image'
+          mname = body.media_name ? String(body.media_name).slice(0, 120) : null
+        } else {
+          mname = /^#[0-9a-fA-F]{6}$/.test(body.bg || '') ? body.bg : '#075E54'
+        }
+        const r = await db.prepare(
+          "INSERT INTO messages (account_id, direction, number, body, status, created_at, updated_at, media_key, media_type, media_name, media_mime) VALUES (?, 'out', 'status', ?, 'pending', ?, ?, ?, ?, ?, ?)"
+        ).bind(acc.id, await enc(env, text), now, now, mkey, mtype, mname, body.media_mime ? String(body.media_mime).slice(0, 100) : null).run()
+        return json({ ok: true, id: r.meta.last_row_id })
+      }
+
+      // ---------- location / contact card / poll ----------
+      // body is JSON (encrypted like any text): location {lat,lng,name}, contact {name,vcard}, poll {q,options[],multi}
+      if (req.method === 'POST' && p === '/api/messages/special') {
+        const n = norm(body.number)
+        const kind = String(body.kind || '')
+        if (!SPECIAL[kind]) return json({ error: 'unknown message kind' }, 400)
+        if (n === 'status' || !(n.startsWith('g:') ? n.length >= 8 && n.length <= 40 : n.length >= 10 && n.length <= 15)) return json({ error: 'invalid number' }, 400)
+        const acc = await db.prepare('SELECT id FROM accounts WHERE id = ?').bind(Number(body.account)).first()
+        if (!acc) return json({ error: 'unknown account' }, 400)
+        let data
+        if (kind === 'location') {
+          const lat = Number(body.lat), lng = Number(body.lng)
+          if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return json({ error: 'invalid location' }, 400)
+          data = { lat, lng, name: String(body.name || '').slice(0, 100) }
+        } else if (kind === 'contact') {
+          const name = String(body.name || '').trim().slice(0, 80), vcard = String(body.vcard || '').slice(0, 2000)
+          if (!name || !vcard.includes('BEGIN:VCARD')) return json({ error: 'invalid contact' }, 400)
+          data = { name, vcard }
+        } else {
+          const q = String(body.q || '').trim().slice(0, 200)
+          const options = (Array.isArray(body.options) ? body.options : []).map((o) => String(o).trim().slice(0, 80)).filter(Boolean).slice(0, 12)
+          if (!q || options.length < 2) return json({ error: 'a poll needs a question and at least 2 options' }, 400)
+          data = { q, options, multi: !!body.multi }
+        }
+        const r = await db.prepare(
+          "INSERT INTO messages (account_id, direction, number, body, status, created_at, updated_at, media_type) VALUES (?, 'out', ?, ?, 'pending', ?, ?, ?)"
+        ).bind(acc.id, n, await enc(env, JSON.stringify(data)), now, now, kind).run()
+        return json({ ok: true, id: r.meta.last_row_id })
+      }
+
+      // ---------- one-off commands for the relay: groups, block, profile ----------
+      if (req.method === 'POST' && p === '/api/commands') {
+        const kind = String(body.kind || '')
+        if (!COMMANDS.includes(kind)) return json({ error: 'unknown command' }, 400)
+        const acc = await db.prepare('SELECT id FROM accounts WHERE id = ?').bind(Number(body.account)).first()
+        if (!acc) return json({ error: 'unknown account' }, 400)
+        const payload = JSON.stringify(body.payload && typeof body.payload === 'object' ? body.payload : {})
+        if (payload.length > 4000) return json({ error: 'payload too large' }, 400)
+        await db.prepare('DELETE FROM commands WHERE created_at < ?').bind(now - 24 * 3600 * 1000).run()
+        const r = await db.prepare("INSERT INTO commands (account_id, kind, payload, created_at) VALUES (?, ?, ?, ?)").bind(acc.id, kind, payload, now).run()
+        return json({ ok: true, id: r.meta.last_row_id })
+      }
+
+      const cm = p.match(/^\/api\/commands\/(\d+)$/)
+      if (req.method === 'GET' && cm) {
+        const c = await db.prepare('SELECT id, account_id, kind, status, result, error, created_at FROM commands WHERE id = ?').bind(Number(cm[1])).first()
+        if (!c) return json({ error: 'not found' }, 404)
+        let result = null
+        try { result = c.result ? JSON.parse(c.result) : null } catch { /* keep null */ }
+        if (c.status === 'sending' && now - c.created_at > 90000) {
+          await db.prepare("UPDATE commands SET status = 'failed', error = 'The relay did not answer (is it running?)' WHERE id = ? AND status = 'sending'").bind(c.id).run()
+          c.status = 'failed'; c.error = 'The relay did not answer (is it running?)'
+        }
+        if (c.status === 'pending' && now - c.created_at > 90000) {
+          await db.prepare("UPDATE commands SET status = 'failed', error = 'The account is offline' WHERE id = ? AND status = 'pending'").bind(c.id).run()
+          c.status = 'failed'; c.error = 'The account is offline'
+        }
+        // show names next to the numbers of group members
+        if (c.kind === 'group_info' && result?.participants) {
+          for (const pt of result.participants) {
+            const nm = await db.prepare(
+              "SELECT COALESCE((SELECT name FROM chat_meta WHERE account_id = ? AND number = ?), (SELECT sender_name FROM messages WHERE account_id = ? AND sender = ? AND sender_name IS NOT NULL ORDER BY id DESC LIMIT 1)) AS n"
+            ).bind(c.account_id, pt.number, c.account_id, pt.number).first()
+            if (nm?.n) pt.name = nm.n
+          }
+        }
+        return json({ status: c.status, result, error: c.error || null })
       }
 
       if (req.method === 'POST' && p === '/api/messages') {
         const n = norm(body.number)
         const msg = typeof body.message === 'string' ? body.message : ''
         const mkey = body.media_key ? String(body.media_key) : null
-        if (n.length < 10 || n.length > 15) return json({ error: 'invalid number' }, 400)
+        if (n === 'status') return json({ error: 'use /api/status/post' }, 400)
+        if (n.startsWith('g:') ? n.length < 8 || n.length > 40 : n.length < 10 || n.length > 15) return json({ error: 'invalid number' }, 400)
         if (msg.length > 4000) return json({ error: 'invalid message' }, 400)
         if (!mkey && !msg.trim()) return json({ error: 'invalid message' }, 400)
         const acc = await db.prepare('SELECT id FROM accounts WHERE id = ?').bind(Number(body.account)).first()
@@ -351,7 +480,7 @@ export default {
         if (body.reply_id) {
           const rm = await db.prepare('SELECT id, wa_id, body, media_type FROM messages WHERE id = ? AND account_id = ? AND number = ?')
             .bind(Number(body.reply_id), acc.id, n).first()
-          if (rm) { replyId = rm.id; replyWa = rm.wa_id; replyText = ((await dec(env, rm.body)) || ({ image: 'Photo', video: 'Video', audio: 'Audio' }[rm.media_type] || 'File')).slice(0, 120) }
+          if (rm) { replyId = rm.id; replyWa = rm.wa_id; replyText = (SPECIAL[rm.media_type] || (await dec(env, rm.body)) || ({ image: 'Photo', video: 'Video', audio: 'Audio' }[rm.media_type] || 'File')).slice(0, 120) }
         }
         const mtype = mkey ? (['image', 'video', 'audio', 'document'].includes(body.media_type) ? body.media_type : 'document') : null
         const r = await db.prepare(
@@ -406,10 +535,17 @@ export default {
             const idl = r.results.map((x) => x.id)
             const res = await db.prepare(
               `SELECT id, account_id, number, body, media_key, media_type, media_name, media_mime, ptt, reply_wa_id, reply_text,
-                      (SELECT q.direction FROM messages q WHERE q.wa_id = messages.reply_wa_id AND q.account_id = messages.account_id LIMIT 1) AS reply_dir
+                      (SELECT q.direction FROM messages q WHERE q.wa_id = messages.reply_wa_id AND q.account_id = messages.account_id LIMIT 1) AS reply_dir,
+                      (SELECT q.sender FROM messages q WHERE q.wa_id = messages.reply_wa_id AND q.account_id = messages.account_id LIMIT 1) AS reply_sender
                FROM messages WHERE id IN (${idl.map(() => '?').join(',')}) ORDER BY id`
             ).bind(...idl).all()
             jobs = await decRows(env, res.results)
+            // a status is shown only to people we chat with: hand the relay that list
+            for (const aid of new Set(jobs.filter((j) => j.number === 'status').map((j) => j.account_id))) {
+              const { results: rc } = await db.prepare(
+                "SELECT DISTINCT number FROM messages WHERE account_id = ? AND number != 'status' AND number NOT LIKE 'g:%' LIMIT 500").bind(aid).all()
+              for (const j of jobs) if (j.number === 'status' && j.account_id === aid) j.recipients = rc.map((x) => x.number)
+            }
           }
         }
         let actions = []
@@ -422,24 +558,35 @@ export default {
           if (ar.results.length) {
             const il = ar.results.map((x) => x.id)
             actions = (await db.prepare(
-              `SELECT a.id, a.account_id, a.number, a.kind, a.text, m.wa_id, m.direction
+              `SELECT a.id, a.account_id, a.number, a.kind, a.text, m.wa_id, m.direction, m.sender
                FROM actions a JOIN messages m ON m.id = a.target_id WHERE a.id IN (${il.map(() => '?').join(',')}) ORDER BY a.id`
             ).bind(...il).all()).results
             for (const a of actions) if (a.kind === 'edit') a.text = await dec(env, a.text)
           }
         }
+        let commands = []
+        if (online.length) {
+          const phc = online.map(() => '?').join(',')
+          await db.prepare("UPDATE commands SET status = 'failed', error = 'The relay did not answer' WHERE status = 'sending' AND created_at < ?").bind(now - 120000).run()
+          const cr = await db.prepare(
+            `UPDATE commands SET status = 'sending' WHERE id IN (SELECT id FROM commands WHERE status = 'pending' AND account_id IN (${phc}) ORDER BY id LIMIT 10) RETURNING id, account_id, kind, payload`
+          ).bind(...online).all()
+          commands = cr.results.map((c) => { let pl = {}; try { pl = JSON.parse(c.payload || '{}') } catch { } return { id: c.id, account_id: c.account_id, kind: c.kind, payload: pl } })
+        }
         await db.prepare('DELETE FROM presence_watch WHERE until < ?').bind(now).run()
         const { results: watch } = await db.prepare('SELECT account_id, number FROM presence_watch').all()
-        return json({ accounts, jobs, watch, actions })
+        return json({ accounts, jobs, watch, actions, commands })
       }
 
       // numbers whose picture was never checked, or last checked more than 3 days ago
       if (req.method === 'POST' && p === '/api/relay/avatar-todo') {
         const { results } = await db.prepare(
-          `SELECT DISTINCT m.account_id, m.number FROM messages m
-           LEFT JOIN avatars a ON a.account_id = m.account_id AND a.number = m.number
-           WHERE m.direction = 'in' AND (a.checked_at IS NULL OR a.checked_at < ?)
-           ORDER BY m.id DESC LIMIT 5`
+          `SELECT x.account_id, x.number FROM (
+             SELECT DISTINCT account_id, number FROM messages WHERE direction = 'in' AND number != 'status' AND number NOT LIKE 'g:%'
+             UNION
+             SELECT DISTINCT account_id, sender AS number FROM messages WHERE number = 'status' AND sender IS NOT NULL AND sender != ''
+           ) x LEFT JOIN avatars a ON a.account_id = x.account_id AND a.number = x.number
+           WHERE a.checked_at IS NULL OR a.checked_at < ? LIMIT 5`
         ).bind(now - 3 * 24 * 3600 * 1000).all()
         return json({ todo: results })
       }
@@ -469,8 +616,11 @@ export default {
       if (req.method === 'POST' && p === '/api/relay/presence') {
         const num = norm(body.number)
         if (!num || !Number(body.account) || !body.state) return json({ error: 'bad presence' }, 400)
-        await db.prepare('INSERT OR REPLACE INTO presence (account_id, number, state, updated_at) VALUES (?, ?, ?, ?)')
-          .bind(Number(body.account), num, String(body.state).slice(0, 20), now).run()
+        const prev = await db.prepare('SELECT last_seen FROM presence WHERE account_id = ? AND number = ?').bind(Number(body.account), num).first()
+        const st = String(body.state).slice(0, 20)
+        const ls = body.last_seen ? Number(body.last_seen) * (Number(body.last_seen) < 1e11 ? 1000 : 1) : (st === 'unavailable' ? now : prev?.last_seen ?? null)
+        await db.prepare('INSERT OR REPLACE INTO presence (account_id, number, state, updated_at, last_seen) VALUES (?, ?, ?, ?, ?)')
+          .bind(Number(body.account), num, st, now, ls).run()
         return json({ ok: true })
       }
 
@@ -478,6 +628,12 @@ export default {
         if (!['sent', 'failed'].includes(body.status)) return json({ error: 'bad status' }, 400)
         await db.prepare("UPDATE messages SET status = ?, error = ?, updated_at = ?, wa_id = COALESCE(?, wa_id) WHERE id = ? AND direction = 'out'")
           .bind(body.status, body.error ? String(body.error).slice(0, 300) : null, now, body.wa_id ? String(body.wa_id).slice(0, 80) : null, Number(body.id)).run()
+        return json({ ok: true })
+      }
+
+      if (req.method === 'POST' && p === '/api/relay/command-done') {
+        await db.prepare("UPDATE commands SET status = ?, result = ?, error = ? WHERE id = ?")
+          .bind(body.ok ? 'done' : 'failed', body.result ? JSON.stringify(body.result).slice(0, 60000) : null, body.error ? String(body.error).slice(0, 300) : null, Number(body.id)).run()
         return json({ ok: true })
       }
 
@@ -504,16 +660,36 @@ export default {
       }
 
       if (req.method === 'POST' && p === '/api/relay/incoming') {
-        const inNum = String(body.number || '').replace(/\D/g, '')
+        const raw = String(body.number || '')
+        const inNum = raw === 'status' ? 'status' : raw.startsWith('g:') ? norm(raw) : raw.replace(/\D/g, '')
         if (!inNum) return json({ error: 'bad number' }, 400)
         const inAcc = await db.prepare('SELECT id FROM accounts WHERE id = ?').bind(Number(body.account)).first()
         if (!inAcc) return json({ error: 'unknown account' }, 400)
+        const snd = body.sender ? String(body.sender).replace(/\D/g, '').slice(0, 20) : null
         await db.prepare(
-          "INSERT INTO messages (account_id, direction, number, body, status, created_at, updated_at, media_key, media_type, media_name, media_mime, wa_id, reply_wa_id, reply_text, ptt) VALUES (?, 'in', ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+          "INSERT INTO messages (account_id, direction, number, body, status, created_at, updated_at, media_key, media_type, media_name, media_mime, wa_id, reply_wa_id, reply_text, ptt, sender, sender_name) VALUES (?, 'in', ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         ).bind(inAcc.id, inNum, await enc(env, String(body.body || '').slice(0, 4000)), now, now,
           body.media_key || null, body.media_type || null, body.media_name || null, body.media_mime || null,
           body.wa_id ? String(body.wa_id).slice(0, 80) : null, body.reply_wa_id ? String(body.reply_wa_id).slice(0, 80) : null,
-          body.reply_text ? await enc(env, String(body.reply_text).slice(0, 120)) : null, body.ptt ? 1 : 0).run()
+          body.reply_text ? await enc(env, String(body.reply_text).slice(0, 120)) : null, body.ptt ? 1 : 0,
+          snd, body.sender_name ? String(body.sender_name).slice(0, 60) : null).run()
+        if (inNum !== 'status' && body.chat_name) {   // contact name (DM) or group subject
+          await db.prepare('INSERT OR REPLACE INTO chat_meta (account_id, number, name, updated_at) VALUES (?, ?, ?, ?)')
+            .bind(inAcc.id, inNum, String(body.chat_name).slice(0, 80), now).run()
+        }
+        return json({ ok: true })
+      }
+
+      // the groups this account is in (so you can start a chat in a group before anyone wrote)
+      if (req.method === 'POST' && p === '/api/relay/groups') {
+        const accId = Number(body.account)
+        if (!accId || !Array.isArray(body.groups)) return json({ error: 'bad groups' }, 400)
+        for (const g of body.groups.slice(0, 300)) {
+          const gid = norm('g:' + String(g.id || '').split('@')[0])
+          if (gid.length < 8) continue
+          await db.prepare('INSERT OR REPLACE INTO chat_meta (account_id, number, name, updated_at) VALUES (?, ?, ?, ?)')
+            .bind(accId, gid, String(g.name || '').slice(0, 80), now).run()
+        }
         return json({ ok: true })
       }
     } catch (e) {

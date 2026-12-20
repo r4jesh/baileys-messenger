@@ -144,3 +144,8 @@ Not in the web panel: it only shows these messages as text.
 - Chat screen: day labels ("Today", "Yesterday", "5 December 2026"), tighter bubbles with the small WhatsApp "tail", the time and ticks at the end of the last line of the text, a rounded message box with the paperclip inside it, and a round green mic / send button.
 - Worker: the chat list now also carries the status of the last message (for the ticks). Deploy the new worker.bundle.js; no new migration, then build the APK.
 Not copied: voice and video calls, the emoji keyboard, wallpaper pictures, the Communities tab (WhatsApp Web protocol cannot do calls).
+
+
+## Phone-only update
+
+Baileys phone-only, no external server. The phone-only source is in `wabaileys-phone-source.zip` in this repository. Extract the zip at the repository root to get `.github/workflows/build-apk.yml`, `phone-js/*`, `android/*`, `native-bridge.cpp`, and `README.md`.

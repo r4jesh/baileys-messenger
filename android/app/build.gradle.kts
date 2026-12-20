@@ -14,11 +14,11 @@ android {
         targetSdk = 34
         versionCode = 2
         versionName = "2.0-phone"
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     buildFeatures { compose = true }
     packaging { jniLibs { useLegacyPackaging = true } }
-    ndk { abiFilters += "arm64-v8a" }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

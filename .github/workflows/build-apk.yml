@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -80,6 +84,11 @@ jobs:
           fi
           exit $code
 
+      - name: Verify APK contains Baileys JS + embedded Node
+        run: |
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "assets/nodejs-project.zip|lib/arm64-v8a/libnode.so|lib/arm64-v8a/libnodebridge.so"
+          unzip -p android/app/build/outputs/apk/debug/app-debug.apk assets/nodejs-project.zip > /tmp/nodejs-project.zip
+          unzip -l /tmp/nodejs-project.zip | grep -E "main.js|local-server.js|relay.js|node_modules/@whiskeysockets/baileys/"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

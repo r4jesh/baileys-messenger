@@ -1,11 +1,5 @@
-node_modules
-auth
-.env
-.wrangler
-.dev.vars
-start.bat
-start-relay.bat
-android/.gradle
-android/build
-android/app/build
+android/app/src/main/jniLibs/
+android/app/src/main/assets/nodejs-project.zip
 android/local.properties
+**/build/
+.gradle/

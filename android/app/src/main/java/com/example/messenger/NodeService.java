@@ -18,7 +18,7 @@ public class NodeService extends Service {
       if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
       else c.startService(i);
     } catch (Throwable e) {
-      NodeBridge.appendLog(c, "NodeService start failed: " + e);
+      LogUtil.appendLog(c, "NodeService start failed: " + e);
     }
   }
 
@@ -32,9 +32,13 @@ public class NodeService extends Service {
       else
         startForeground(3, note());
     } catch (Throwable e) {
-      NodeBridge.appendLog(this, "Foreground service start failed: " + e);
-      stopSelf();
-      return START_NOT_STICKY;
+      LogUtil.appendLog(this, "Foreground service typed start failed, retrying plain: " + e);
+      try { startForeground(3, note()); }
+      catch (Throwable e2) {
+        LogUtil.appendLog(this, "Foreground service start failed: " + e2);
+        // Keep process alive briefly so log is written; UI retries start.
+        return START_STICKY;
+      }
     }
     if (startedOnce) return START_STICKY;
     startedOnce = true;

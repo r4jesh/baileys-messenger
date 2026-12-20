@@ -270,11 +270,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Baileys + local server run inside this phone (embedded Node).
-        NodeService.start(this)
+        window.decorView.postDelayed({ NodeService.start(this) }, 800)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         setContent { AppTheme { MessengerScreen() } }
     }
+    override fun onResume() { super.onResume() }
 }
 
 // ---------- pieces ----------
@@ -816,7 +817,7 @@ fun MessengerScreen() {
     val cur = accounts.find { it.id == sel }
     val inThread = openNumber != null || newChat
 
-    LaunchedEffect(error) { if (error.isNotEmpty()) snack.showSnackbar(error) }
+    LaunchedEffect(error) { if (error.isNotEmpty() && !error.contains("127.0.0.1")) snack.showSnackbar(error) }
 
     fun clearComposeState() { replyTo = null; editing = null }
     BackHandler(enabled = searchOpen && !inThread) { searchOpen = false; query = "" }
@@ -1205,11 +1206,24 @@ fun MessengerScreen() {
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (cur == null) {
-                    Text(
-                        "No accounts yet.\nAdd one in the web panel, then scan its QR code.",
-                        modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            if (error.isEmpty()) "No accounts yet.\nTap + / account menu to add one, then scan its QR code."
+                            else "Starting WhatsApp on this phone…\nFirst start can take a minute. If this stays, log below shows why.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (error.isNotEmpty()) {
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                remember(tick) { LogUtil.logTail(ctx).takeLast(2500) },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 } else if (!inThread && tab == 1) {
                     StatusScreen(url, key, sel)
                 } else if (!inThread) {

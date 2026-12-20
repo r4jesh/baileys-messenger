@@ -40,7 +40,7 @@ public class NodeBridge {
         try {
           dataDir(c).mkdirs();
           if (nativeLoadError != null) {
-            appendLog(c, "Embedded Node library failed to load: " + nativeLoadError);
+            LogUtil.appendLog(c, "Embedded Node library failed to load: " + nativeLoadError);
             return;
           }
           extractProjectIfNeeded(c);
@@ -52,14 +52,19 @@ public class NodeBridge {
           setEnv("UV_THREADPOOL_SIZE", "8");
           setEnv("DATA_DIR", dataDir(c).getAbsolutePath());
           try { redirectStdio(new File(dataDir(c), "node.log").getAbsolutePath()); } catch (Throwable ignored) {}
-          appendLog(c, "Starting embedded Node (Baileys + local server, on-phone only)");
+          LogUtil.appendLog(c, "Starting embedded Node (Baileys + local server, on-phone only)");
           int code = startNodeWithArguments(new String[]{"node",
               new File(projectDir(c), "main.js").getAbsolutePath()});
-          appendLog(c, "Node exited with code " + code);
+          LogUtil.appendLog(c, "Node exited with code " + code);
         } catch (Throwable e) {
-          appendLog(c, "Node start failed: " + e);
+          LogUtil.appendLog(c, "Node start failed: " + e); e.printStackTrace();
         } finally {
           started = false;
+          // Node can start only once per process. If it exited/failed, kill
+          // this :node process so Android restarts the service fresh.
+          LogUtil.appendLog(c, "Restarting node process in 3s");
+          try { Thread.sleep(3000); } catch (Exception ignored) {}
+          android.os.Process.killProcess(android.os.Process.myPid());
         }
       }
     }, "embedded-node").start();
@@ -89,7 +94,7 @@ public class NodeBridge {
     } finally { zin.close(); }
     File marker = new File(projectDir(c), ".bridge-version");
     if (want != null && marker.exists() && want.equals(readFile(marker).trim()) && missingKeyFile(c) == null) return;
-    appendLog(c, "Extracting nodejs-project.zip version " + want);
+    LogUtil.appendLog(c, "Extracting nodejs-project.zip version " + want);
     deleteRecursive(projectDir(c));
     if (!projectDir(c).mkdirs() && !projectDir(c).isDirectory())
       throw new IOException("could not create " + projectDir(c));
@@ -114,17 +119,9 @@ public class NodeBridge {
     String missing = missingKeyFile(c);
     if (missing != null) throw new IOException("extraction incomplete, missing " + missing);
     if (want != null) writeFile(marker, want);
-    appendLog(c, "Extraction complete, version " + want);
+    LogUtil.appendLog(c, "Extraction complete, version " + want);
   }
 
-  public static void appendLog(Context c, String msg) {
-    try {
-      dataDir(c).mkdirs();
-      FileOutputStream fos = new FileOutputStream(new File(dataDir(c), "bridge.log"), true);
-      fos.write((new java.util.Date() + " [java] " + msg + "\n").getBytes("UTF-8"));
-      fos.close();
-    } catch (Exception ignored) {}
-  }
   private static void writeFile(File f, String s) throws Exception {
     FileOutputStream fos = new FileOutputStream(f);
     fos.write(s.getBytes("UTF-8")); fos.close();

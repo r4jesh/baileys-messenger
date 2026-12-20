@@ -33,8 +33,9 @@ jobs:
           find nodejs-mobile -name "libnode.so" | head
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           cp nodejs-mobile/bin/arm64-v8a/libnode.so android/app/src/main/jniLibs/arm64-v8a/
-          NDK="${ANDROID_NDK_HOME:-$ANDROID_NDK_ROOT}"
-          echo "NDK=$NDK"
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then NDK=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1); fi
+          echo "NDK=$NDK"; test -n "$NDK" && test -d "$NDK"
           cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/arm64-v8a/
           "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++" \
             -shared -fPIC -O2 -std=c++17 \
@@ -58,15 +59,20 @@ jobs:
             -x "node_modules/.package-lock.json"
           ls -lh ../android/app/src/main/assets/nodejs-project.zip
 
-      - name: Accept Android SDK licenses
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - name: Android SDK platform 34 + licenses
+        shell: bash
+        run: |
+          SDKM=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)
+          echo "sdkmanager=$SDKM"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Build debug APK
         working-directory: android
         shell: bash
         run: |
           set +e
-          gradle assembleDebug --no-daemon --console=plain > build.log 2>&1
+          gradle assembleDebug --no-daemon --console=plain --stacktrace > build.log 2>&1
           code=$?
           tail -30 build.log
           if [ $code -ne 0 ]; then
@@ -74,6 +80,11 @@ jobs:
           fi
           exit $code
 
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: android/build.log
       - uses: actions/upload-artifact@v4
         with:
           name: wabaileys-phone-apk

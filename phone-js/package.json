@@ -2,9 +2,9 @@
   "name": "baileys-messenger",
   "version": "4.0.0",
   "type": "module",
-  "main": "index.js",
+  "main": "main.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node main.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.0.2",

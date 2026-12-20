@@ -269,6 +269,9 @@ private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Baileys + local server run inside this phone (embedded Node).
+        NodeService.start(this)
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         setContent { AppTheme { MessengerScreen() } }
     }
@@ -768,9 +771,8 @@ fun AccountManager(
 fun MessengerScreen() {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE) }
-    var url by remember { mutableStateOf(prefs.getString("url", "") ?: "") }
-    var key by remember { mutableStateOf(prefs.getString("key", "") ?: "") }
-    var showCfg by remember { mutableStateOf(url.isEmpty()) }
+    val url = "http://127.0.0.1:18765" // on-phone local server only
+    val key = "local-app"
     var openNumber by remember { mutableStateOf<String?>(null) }   // null = chat list, else thread with this number
     var newChat by remember { mutableStateOf(false) }
     var threadAvatar by remember { mutableStateOf("") }
@@ -1136,7 +1138,7 @@ fun MessengerScreen() {
                             DropdownMenu(expanded = listMenu, onDismissRequest = { listMenu = false }) {
                                 DropdownMenuItem(text = { Text("Accounts") }, onClick = { listMenu = false; showAccounts = true },
                                     leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Connection settings") }, onClick = { listMenu = false; showCfg = true },
+                                DropdownMenuItem(text = { Text("Runs on this phone") }, onClick = { listMenu = false },
                                     leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) })
                             }
                         }
@@ -1484,25 +1486,4 @@ fun MessengerScreen() {
         )
     }
 
-    if (showCfg) {
-        AlertDialog(
-            onDismissRequest = { if (url.isNotBlank()) showCfg = false },
-            title = { Text("Connection") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(url, { url = it }, label = { Text("Worker URL") },
-                        placeholder = { Text("https://...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(key, { key = it }, label = { Text("App key") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    url = url.trim(); key = key.trim()
-                    prefs.edit().putString("url", url).putString("key", key).apply()
-                    showCfg = false
-                }) { Text("Save") }
-            }
-        )
-    }
 }
